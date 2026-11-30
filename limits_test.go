@@ -212,3 +212,130 @@ func TestFromFileUnknownKeyMessageNamesTheLimitKeys(t *testing.T) {
 	assert.Contains(t, err.Error(), "eviction_policy")
 	assert.NotContains(t, err.Error(), "max_memry")
 }
+
+func restoreDefaultMaxMemory(t *testing.T) {
+	t.Helper()
+	prev := DefaultMaxMemory()
+	t.Cleanup(func() { SetDefaultMaxMemory(prev) })
+}
+
+func openLimits(t *testing.T, c Config) Limits {
+	t.Helper()
+	got, err := FromConfig(ctx, c)
+	require.NoError(t, err)
+	l, err := LimitsWithDefault(got.(stub).u.Query())
+	require.NoError(t, err)
+	return l
+}
+
+func TestNoConfigurationGivesTheDefaultLimit(t *testing.T) {
+	restoreDefaultMaxMemory(t)
+	resetRegistry(t)
+	Register("fake", stubFactory)
+
+	want, err := ParseSize("256mb")
+	require.NoError(t, err)
+	assert.Equal(t, int64(256*1024*1024), want, "256mb counts powers of 1024, as the rest of max_memory does")
+	assert.Equal(t, int64(268435456), BuiltinMaxMemory)
+	assert.Equal(t, want, DefaultMaxMemory())
+
+	assert.Equal(t, Limits{MaxMemory: want, Policy: AllKeysLRU}, openLimits(t, Config{Driver: "fake"}), "the default limit comes with allkeys-lru")
+	assert.Equal(t, Limits{MaxMemory: want, Policy: AllKeysLRU}, openLimits(t, Config{URL: "fake://host:1"}))
+
+	l, err := LimitsWithDefault(url.Values{})
+	require.NoError(t, err)
+	assert.True(t, l.Enabled(), "the cache is not unlimited by default")
+
+	l, err = LimitsWithDefault(url.Values{QueryMaxMemory: {""}})
+	require.NoError(t, err)
+	assert.Equal(t, want, l.MaxMemory, "an empty max_memory is not set")
+
+	l = openLimits(t, Config{Driver: "fake", EvictionPolicy: "allkeys-lru"})
+	assert.Equal(t, Limits{MaxMemory: want, Policy: AllKeysLRU}, l, "a policy alone now acts on the default limit")
+}
+
+func TestUserLimitReplacesTheDefault(t *testing.T) {
+	restoreDefaultMaxMemory(t)
+	resetRegistry(t)
+	Register("fake", stubFactory)
+
+	assert.Equal(t, int64(1<<20), openLimits(t, Config{Driver: "fake", MaxMemory: "1mb"}).MaxMemory)
+	assert.Equal(t, int64(2<<10), openLimits(t, Config{URL: "fake:?max_memory=2kb"}).MaxMemory)
+	assert.Equal(t, int64(1<<30), openLimits(t, Config{Driver: "fake", MaxMemory: "1gb"}).MaxMemory, "a larger limit is allowed too")
+
+	t.Setenv(EnvBackend, "fake")
+	t.Setenv(EnvMaxMemory, "8mb")
+	got, err := FromEnv(ctx)
+	require.NoError(t, err)
+	l, err := LimitsWithDefault(got.(stub).u.Query())
+	require.NoError(t, err)
+	assert.Equal(t, int64(8<<20), l.MaxMemory)
+
+	l = openLimits(t, Config{Driver: "fake", MaxMemory: "0"})
+	assert.Equal(t, Limits{Policy: NoEviction}, l, "an explicit 0 still means unlimited")
+	assert.False(t, l.Enabled())
+
+	_, err = LimitsWithDefault(url.Values{QueryMaxMemory: {"lots"}})
+	assert.ErrorContains(t, err, "max_memory")
+}
+
+func TestImportTimeOverrideChangesTheDefault(t *testing.T) {
+	restoreDefaultMaxMemory(t)
+	resetRegistry(t)
+	Register("fake", stubFactory)
+
+	SetDefaultMaxMemory(64 << 20)
+	assert.Equal(t, int64(64<<20), DefaultMaxMemory())
+	assert.Equal(t, int64(64<<20), openLimits(t, Config{Driver: "fake"}).MaxMemory)
+	assert.Equal(t, int64(1<<20), openLimits(t, Config{Driver: "fake", MaxMemory: "1mb"}).MaxMemory, "the user's limit still wins")
+
+	SetDefaultMaxMemory(0)
+	assert.False(t, openLimits(t, Config{Driver: "fake"}).Enabled(), "an app can switch the default off")
+
+	assert.Panics(t, func() { SetDefaultMaxMemory(-1) })
+	assert.Equal(t, int64(0), DefaultMaxMemory(), "a rejected value changes nothing")
+}
+
+func TestOverrideDoesNotReachConfigParsing(t *testing.T) {
+	restoreDefaultMaxMemory(t)
+	SetDefaultMaxMemory(5 << 20)
+	l, err := Config{}.Limits()
+	require.NoError(t, err)
+	assert.False(t, l.Enabled(), "Config.Limits and LimitsFromQuery only parse what was set, so Redis, Valkey and Memcached see no default")
+	l, err = LimitsFromQuery(url.Values{})
+	require.NoError(t, err)
+	assert.False(t, l.Enabled())
+}
+
+func TestDefaultPolicyIsAllKeysLRUOnlyWhenTheDefaultLimitApplies(t *testing.T) {
+	restoreDefaultMaxMemory(t)
+	resetRegistry(t)
+	Register("fake", stubFactory)
+	def := DefaultMaxMemory()
+
+	assert.Equal(t, AllKeysLRU, BuiltinEvictionPolicy)
+	assert.Equal(t, Limits{MaxMemory: def, Policy: AllKeysLRU}, openLimits(t, Config{Driver: "fake"}), "default limit, no policy")
+
+	for _, p := range EvictionPolicies() {
+		got := openLimits(t, Config{Driver: "fake", EvictionPolicy: string(p)})
+		assert.Equal(t, Limits{MaxMemory: def, Policy: p}, got, "an explicit %s is never replaced", p)
+	}
+
+	assert.Equal(t, Limits{MaxMemory: 1 << 20, Policy: NoEviction}, openLimits(t, Config{Driver: "fake", MaxMemory: "1mb"}),
+		"a limit you set yourself keeps the noeviction default")
+	assert.Equal(t, Limits{MaxMemory: 1 << 20, Policy: VolatileTTL}, openLimits(t, Config{Driver: "fake", MaxMemory: "1mb", EvictionPolicy: "volatile-ttl"}))
+	assert.Equal(t, Limits{Policy: NoEviction}, openLimits(t, Config{Driver: "fake", MaxMemory: "0"}), "explicit 0 stays unlimited")
+
+	SetDefaultMaxMemory(64 << 20)
+	assert.Equal(t, Limits{MaxMemory: 64 << 20, Policy: AllKeysLRU}, openLimits(t, Config{Driver: "fake"}), "an overridden default limit gets the same policy")
+	SetDefaultMaxMemory(0)
+	assert.Equal(t, Limits{Policy: NoEviction}, openLimits(t, Config{Driver: "fake"}), "with the default off there is no limit and no policy change")
+
+	l, err := LimitsFromQuery(url.Values{})
+	require.NoError(t, err)
+	assert.Equal(t, Limits{Policy: NoEviction}, l, "LimitsFromQuery, which Redis and Valkey use, keeps noeviction")
+	SetDefaultMaxMemory(def)
+	l, err = LimitsFromQuery(url.Values{})
+	require.NoError(t, err)
+	assert.Equal(t, Limits{Policy: NoEviction}, l, "and still adds no default limit")
+}

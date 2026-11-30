@@ -22,7 +22,7 @@ func factory(_ context.Context, u *url.URL) (cache.Cache, error) {
 		}
 		opts = append(opts, WithCleanupInterval(d))
 	}
-	l, err := cache.LimitsFromQuery(u.Query())
+	l, err := cache.LimitsWithDefault(u.Query())
 	if err != nil {
 		return nil, err
 	}

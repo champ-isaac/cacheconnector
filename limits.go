@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 const (
@@ -19,6 +20,31 @@ const (
 )
 
 var ErrOutOfMemory = errors.New("cache: out of memory")
+
+const (
+	BuiltinMaxMemory      int64          = 256 << 20
+	BuiltinEvictionPolicy EvictionPolicy = AllKeysLRU
+)
+
+var defaultMaxMemory atomic.Int64
+
+func init() { defaultMaxMemory.Store(BuiltinMaxMemory) }
+
+// DefaultMaxMemory is the limit in bytes that a backend which enforces limits
+// itself applies when max_memory is not set. It starts at BuiltinMaxMemory,
+// 256 MB, counted as 256 * 1024 * 1024 bytes like the mb unit of ParseSize.
+// Zero means unlimited. Redis, Valkey and Memcached own their memory and ignore it.
+func DefaultMaxMemory() int64 { return defaultMaxMemory.Load() }
+
+// SetDefaultMaxMemory changes DefaultMaxMemory for caches created after the
+// call. Call it once at start-up, before opening a cache. It panics on a
+// negative n, as Register does on a bad argument. Zero turns the default off.
+func SetDefaultMaxMemory(n int64) {
+	if n < 0 {
+		panic("cache: SetDefaultMaxMemory needs zero or more bytes")
+	}
+	defaultMaxMemory.Store(n)
+}
 
 type EvictionPolicy string
 
@@ -151,6 +177,26 @@ func LimitsFromQuery(q url.Values) (Limits, error) {
 			return Limits{}, err
 		}
 		l.Policy = p
+	}
+	return l, nil
+}
+
+// LimitsWithDefault is LimitsFromQuery for a backend that enforces limits
+// itself. A max_memory that is absent or empty gets DefaultMaxMemory, and then
+// an absent eviction_policy gets BuiltinEvictionPolicy, so that a full cache
+// keeps accepting writes. A limit you set yourself keeps the noeviction
+// default, and a policy you set is never replaced. An explicit max_memory of 0
+// still means unlimited.
+func LimitsWithDefault(q url.Values) (Limits, error) {
+	l, err := LimitsFromQuery(q)
+	if err != nil {
+		return Limits{}, err
+	}
+	if q.Get(QueryMaxMemory) == "" {
+		l.MaxMemory = DefaultMaxMemory()
+		if l.Enabled() && q.Get(QueryEvictionPolicy) == "" {
+			l.Policy = BuiltinEvictionPolicy
+		}
 	}
 	return l, nil
 }

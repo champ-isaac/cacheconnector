@@ -26,7 +26,8 @@ type limiter struct {
 // WithMaxMemory caps the accounted size of all entries at n bytes. An entry
 // counts len(key) + len(value) + 64 bytes. That is an estimate of the size the
 // cache accounts for, not of the process RSS. A zero or negative n is ignored
-// and memory stays unlimited, the default. With a limit and no
+// and memory stays unlimited, the default of New. The factory behind
+// cache.Open applies cache.DefaultMaxMemory instead. With a limit and no
 // WithEvictionPolicy the policy is noeviction, as in Redis.
 func WithMaxMemory(n int64) Option {
 	return func(c *Client) {
