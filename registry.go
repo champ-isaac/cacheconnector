@@ -86,8 +86,10 @@ func Open(ctx context.Context, dsn string) (Cache, error) {
 }
 
 type Config struct {
-	Driver string `yaml:"driver"`
-	URL    string `yaml:"url"`
+	Driver         string `yaml:"driver"`
+	URL            string `yaml:"url"`
+	MaxMemory      string `yaml:"max_memory"`
+	EvictionPolicy string `yaml:"eviction_policy"`
 }
 
 func (c Config) DriverName() string {
@@ -124,14 +126,28 @@ func FromConfig(ctx context.Context, c Config) (Cache, error) {
 var tlsVariant = map[string]string{}
 
 func openConfig(ctx context.Context, c Config) (Cache, error) {
+	if _, err := c.Limits(); err != nil {
+		return nil, err
+	}
 	if dsn := strings.TrimSpace(c.URL); dsn != "" {
-		return Open(ctx, dsn)
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return nil, fmt.Errorf("cache: invalid DSN: %w", redactURLError(err))
+		}
+		if u, err = c.withLimits(u); err != nil {
+			return nil, err
+		}
+		return openURL(ctx, u)
 	}
 	name := strings.ToLower(strings.TrimSpace(c.Driver))
 	if name == "" {
 		name = defaultBackend
 	}
-	return openURL(ctx, &url.URL{Scheme: name})
+	u, err := c.withLimits(&url.URL{Scheme: name})
+	if err != nil {
+		return nil, err
+	}
+	return openURL(ctx, u)
 }
 
 func FromFile(ctx context.Context, path string) (Cache, error) {
@@ -177,11 +193,19 @@ func ReadConfig(path string) (Config, error) {
 	if strings.TrimSpace(c.Driver) == "" && strings.TrimSpace(c.URL) == "" {
 		return Config{}, fmt.Errorf("cache: config %s sets neither driver nor url", path)
 	}
+	if _, err := c.Limits(); err != nil {
+		return Config{}, fmt.Errorf("cache: config %s: %w", path, err)
+	}
 	return c, nil
 }
 
 func FromEnv(ctx context.Context) (Cache, error) {
-	return openConfig(ctx, Config{Driver: os.Getenv(EnvBackend), URL: os.Getenv(EnvURL)})
+	return openConfig(ctx, Config{
+		Driver:         os.Getenv(EnvBackend),
+		URL:            os.Getenv(EnvURL),
+		MaxMemory:      os.Getenv(EnvMaxMemory),
+		EvictionPolicy: os.Getenv(EnvEvictionPolicy),
+	})
 }
 
 func openURL(ctx context.Context, u *url.URL) (Cache, error) {
@@ -211,7 +235,7 @@ func countLeadingEmptyDocs(b []byte) int {
 func yamlError(path string, err error) error {
 	var te *yaml.TypeError
 	if errors.As(err, &te) {
-		return fmt.Errorf("cache: parse config %s: invalid YAML content (expected one mapping with only the keys \"driver\" and \"url\", each set once, and text values)", path)
+		return fmt.Errorf("cache: parse config %s: invalid YAML content (expected one mapping with only the keys \"driver\", \"url\", \"max_memory\" and \"eviction_policy\", each set once, and text values)", path)
 	}
 	return fmt.Errorf("cache: parse config %s: YAML syntax error", path)
 }
