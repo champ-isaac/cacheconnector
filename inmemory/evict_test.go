@@ -471,3 +471,218 @@ func TestLimiterConcurrentAccess(t *testing.T) {
 		})
 	}
 }
+
+func stored(c *Client) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	keys := make([]string, 0, len(c.data))
+	for k := range c.data {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func TestNoEvictionReclaimsExpiredKeysBeforeRejecting(t *testing.T) {
+	const n = 12
+	c, clk := newLimited(t, n*unit, cache.NoEviction)
+	var expired []string
+	for i := range n {
+		k := fmt.Sprintf("%c", 'a'+i)
+		expired = append(expired, k)
+		set(t, c, k, "x", time.Second)
+	}
+	require.ErrorIs(t, c.TrySet("z", "x", 0), cache.ErrOutOfMemory, "nothing has expired yet, so the cache is full")
+	assert.Equal(t, expired, stored(c))
+
+	clk.t = clk.t.Add(2 * time.Second)
+	assert.Equal(t, expired, stored(c), "the janitor has not run, so the expired keys are still stored")
+
+	set(t, c, "z", "xx", 0)
+	assert.Equal(t, []string{"z"}, stored(c), "every expired key is reclaimed, not only enough to fit the write")
+	assert.Equal(t, map[string]string{"z": "xx"}, values(c, append(expired, "z")...))
+	require.NoError(t, invariants(c))
+	assert.EqualValues(t, unit+1, c.lim.used)
+}
+
+func TestNoEvictionReclaimKeepsLiveKeysAndStillRejectsWhenFull(t *testing.T) {
+	c, clk := newLimited(t, 4*unit, cache.NoEviction)
+	set(t, c, "l", "x", time.Hour)
+	set(t, c, "p", "x", 0)
+	set(t, c, "o", "x", time.Second)
+	set(t, c, "q", "x", time.Second)
+	clk.t = clk.t.Add(2 * time.Second)
+
+	set(t, c, "n", "x", 0)
+	assert.Equal(t, []string{"l", "n", "p"}, stored(c))
+	require.NoError(t, invariants(c))
+
+	set(t, c, "m", "x", 0)
+	err := c.TrySet("k", "x", 0)
+	require.ErrorIs(t, err, cache.ErrOutOfMemory, "with nothing expired left, a full noeviction cache rejects")
+	assert.Contains(t, err.Error(), "noeviction")
+	assert.Equal(t, []string{"l", "m", "n", "p"}, stored(c))
+	require.NoError(t, invariants(c))
+}
+
+func TestNoEvictionReclaimNeverDropsTheKeyBeingOverwritten(t *testing.T) {
+	c, clk := newLimited(t, 2*unit, cache.NoEviction)
+	set(t, c, "a", "x", time.Second)
+	set(t, c, "b", "x", time.Second)
+	clk.t = clk.t.Add(2 * time.Second)
+
+	set(t, c, "a", "xx", 0)
+	assert.Equal(t, map[string]string{"a": "xx"}, values(c, "a", "b"))
+	assert.Equal(t, []string{"a"}, stored(c))
+	require.NoError(t, invariants(c))
+
+	require.ErrorIs(t, c.TrySet("a", strings.Repeat("v", 2*unit), 0), cache.ErrOutOfMemory)
+	assert.Equal(t, map[string]string{"a": "xx"}, values(c, "a"), "a failed overwrite keeps the old value")
+}
+
+func TestVolatilePoliciesReclaimExpiredKeysBeforeRejecting(t *testing.T) {
+	for _, p := range volatilePolicies {
+		t.Run(string(p), func(t *testing.T) {
+			eachOffset(t, p, 3*unit, func(t *testing.T, c *Client, clk *clock) {
+				set(t, c, "p", "x", 0)
+				set(t, c, "q", "x", 0)
+				set(t, c, "o", "x", time.Second)
+				clk.t = clk.t.Add(2 * time.Second)
+
+				set(t, c, "n", "x", 0)
+				assert.Equal(t, []string{"n", "p", "q"}, stored(c))
+				require.NoError(t, invariants(c))
+
+				err := c.TrySet("m", "x", time.Hour)
+				require.ErrorIs(t, err, cache.ErrOutOfMemory)
+				assert.Equal(t, []string{"n", "p", "q"}, stored(c), "persistent keys are never evicted")
+			})
+		})
+	}
+}
+
+func TestReclaimOnlyHappensWhenNothingIsEvictable(t *testing.T) {
+	c, clk := newLimited(t, 4*unit, cache.AllKeysLRU)
+	set(t, c, "o", "x", time.Second)
+	set(t, c, "a", "x", 0)
+	set(t, c, "b", "x", 0)
+	set(t, c, "c", "x", 0)
+	clk.t = clk.t.Add(2 * time.Second)
+	set(t, c, "n", "x", 0)
+	assert.Equal(t, []string{"a", "b", "c", "n"}, stored(c), "an allkeys policy still takes the expired key first through its sample")
+	require.NoError(t, invariants(c))
+}
+
+func TestReclaimSeesKeysThatExpireAfterARejectedScan(t *testing.T) {
+	c, clk := newLimited(t, 3*unit, cache.NoEviction)
+	set(t, c, "a", "x", time.Hour)
+	set(t, c, "b", "x", time.Minute)
+	set(t, c, "c", "x", time.Hour)
+	require.ErrorIs(t, c.TrySet("z", "x", 0), cache.ErrOutOfMemory)
+	require.ErrorIs(t, c.TrySet("z", "x", 0), cache.ErrOutOfMemory, "a second rejection with nothing expired")
+
+	clk.t = clk.t.Add(2 * time.Minute)
+	set(t, c, "z", "x", 0)
+	assert.Equal(t, []string{"a", "c", "z"}, stored(c))
+	require.NoError(t, invariants(c))
+}
+
+func TestReclaimSeesAnEarlierTTLWrittenAfterARejectedScan(t *testing.T) {
+	c, clk := newLimited(t, 3*unit, cache.NoEviction)
+	set(t, c, "a", "x", time.Hour)
+	set(t, c, "b", "x", time.Hour)
+	set(t, c, "c", "x", time.Hour)
+	require.ErrorIs(t, c.TrySet("z", "x", 0), cache.ErrOutOfMemory)
+
+	c.Delete("c")
+	set(t, c, "d", "x", time.Second)
+	require.ErrorIs(t, c.TrySet("z", "x", 0), cache.ErrOutOfMemory)
+
+	clk.t = clk.t.Add(2 * time.Second)
+	set(t, c, "z", "x", 0)
+	assert.Equal(t, []string{"a", "b", "z"}, stored(c))
+	require.NoError(t, invariants(c))
+}
+
+func failOnSampling(t *testing.T, c *Client) {
+	t.Helper()
+	c.lim.intn = func(int) int {
+		t.Fatal("the eviction sampler ran, but the policy has no candidates")
+		return 0
+	}
+}
+
+func TestRejectedWriteSamplesNothingWhenThePolicyHasNoCandidates(t *testing.T) {
+	t.Run("noeviction", func(t *testing.T) {
+		c, _ := newLimited(t, 4*unit, cache.NoEviction)
+		set(t, c, "a", "x", 0)
+		set(t, c, "b", "x", time.Hour)
+		set(t, c, "c", "x", 0)
+		set(t, c, "d", "x", time.Hour)
+		failOnSampling(t, c)
+
+		before := c.lim.used
+		err := c.TrySet("e", "x", 0)
+		require.ErrorIs(t, err, cache.ErrOutOfMemory)
+		assert.Contains(t, err.Error(), "noeviction")
+		assert.Equal(t, []string{"a", "b", "c", "d"}, stored(c), "no key was evicted")
+		assert.Equal(t, before, c.lim.used)
+		require.NoError(t, invariants(c))
+	})
+	for _, p := range volatilePolicies {
+		t.Run(string(p)+" with no ttl on any key", func(t *testing.T) {
+			c, _ := newLimited(t, 3*unit, p)
+			set(t, c, "a", "x", 0)
+			set(t, c, "b", "x", 0)
+			set(t, c, "c", "x", 0)
+			failOnSampling(t, c)
+
+			err := c.TrySet("d", "x", time.Hour)
+			require.ErrorIs(t, err, cache.ErrOutOfMemory)
+			assert.Equal(t, []string{"a", "b", "c"}, stored(c))
+		})
+	}
+}
+
+func TestRejectedWriteDoesNotScanKeysWhileNothingCanHaveExpired(t *testing.T) {
+	c, clk := newLimited(t, 3*unit, cache.NoEviction)
+	set(t, c, "a", "x", time.Hour)
+	set(t, c, "b", "x", 2*time.Hour)
+	set(t, c, "c", "x", 3*time.Hour)
+	failOnSampling(t, c)
+
+	require.ErrorIs(t, c.TrySet("z", "x", 0), cache.ErrOutOfMemory)
+	assert.Equal(t, clk.t.Add(time.Hour), c.lim.nextExpiry, "the first rejection records the earliest expiry")
+
+	c.data["b"].expires = clk.t.Add(-time.Second)
+	require.ErrorIs(t, c.TrySet("z", "x", 0), cache.ErrOutOfMemory,
+		"a second rejection trusts the recorded bound and reads no entry, so it cannot see the tampered one")
+	assert.Equal(t, []string{"a", "b", "c"}, stored(c))
+
+	clk.t = clk.t.Add(time.Hour)
+	set(t, c, "z", "x", 0)
+	assert.Equal(t, []string{"c", "z"}, stored(c), "once the clock reaches the bound the scan runs and reclaims")
+}
+
+func TestRejectedOverwriteOfAnExpiredKeyDoesNotPinTheScan(t *testing.T) {
+	c, clk := newLimited(t, 4*unit, cache.NoEviction)
+	set(t, c, "a", "x", time.Hour)
+	set(t, c, "b", "x", time.Hour)
+	set(t, c, "c", "x", time.Hour)
+	set(t, c, "k", "x", time.Second)
+	clk.t = clk.t.Add(2 * time.Second)
+
+	big := strings.Repeat("v", 2*unit)
+	require.ErrorIs(t, c.TrySet("k", big, time.Hour), cache.ErrOutOfMemory)
+	assert.Equal(t, []string{"a", "b", "c"}, stored(c), "the expired old value of k is dropped, not kept")
+	assert.Equal(t, clk.t.Add(time.Hour-2*time.Second), c.lim.nextExpiry,
+		"the bound is the earliest live expiry, so the next rejection reads no entry")
+	require.NoError(t, invariants(c))
+
+	require.ErrorIs(t, c.TrySet("k", big, time.Hour), cache.ErrOutOfMemory)
+	assert.Equal(t, []string{"a", "b", "c"}, stored(c))
+
+	set(t, c, "k", "x", time.Hour)
+	assert.Equal(t, []string{"a", "b", "c", "k"}, stored(c), "a write that fits after the drop succeeds")
+	require.NoError(t, invariants(c))
+}

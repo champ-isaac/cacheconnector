@@ -14,6 +14,8 @@ const (
 	samples       = 5
 )
 
+var never = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
 type limiter struct {
 	max      int64
 	used     int64
@@ -21,6 +23,8 @@ type limiter struct {
 	all      []*entry
 	volatile []*entry
 	intn     func(int) int
+
+	nextExpiry time.Time
 }
 
 // WithMaxMemory caps the accounted size of all entries at n bytes. An entry
@@ -71,7 +75,17 @@ func (c *Client) setLimited(key, value string, expires time.Time) error {
 		old = e.size
 	}
 	for l.used-old+size > l.max {
-		v := l.victim(c.now(), e)
+		now := c.now()
+		v := l.victim(now, e)
+		if v == nil && e != nil && e.expired(now) {
+			delete(c.data, key)
+			l.unlink(e)
+			e, old = nil, 0
+			continue
+		}
+		if v == nil && c.reclaimExpired(now, e) {
+			continue
+		}
 		if v == nil {
 			why := "no other key has a ttl, which a volatile policy needs to evict"
 			if !l.spec.Evictable(true) {
@@ -97,8 +111,32 @@ func (c *Client) setLimited(key, value string, expires time.Time) error {
 	}
 	l.used += size - old
 	e.value, e.expires, e.size = value, expires, size
+	if has && expires.Before(l.nextExpiry) {
+		l.nextExpiry = expires
+	}
 	c.touch(e)
 	return nil
+}
+
+func (c *Client) reclaimExpired(now time.Time, keep *entry) bool {
+	l := c.lim
+	if now.Before(l.nextExpiry) {
+		return false
+	}
+	freed := false
+	next := never
+	for i := len(l.volatile) - 1; i >= 0; i-- {
+		e := l.volatile[i]
+		if e != keep && e.expired(now) {
+			delete(c.data, e.key)
+			l.unlink(e)
+			freed = true
+		} else if e.expires.Before(next) {
+			next = e.expires
+		}
+	}
+	l.nextExpiry = next
+	return freed
 }
 
 func (l *limiter) victim(now time.Time, keep *entry) *entry {
