@@ -1,14 +1,14 @@
 ---
 name: formal-verify-ttl
 description: Exhaustively checks the TTL promise of cacheconnector, that a value stored with a positive ttl lives exactly that long and a value stored with ttl 0 or less never expires. Also checks that the inmemory cleanup interval can never be zero or negative, and that the background janitor sweeps and stops. Covers memcached.expiration and the inmemory Client (Set, Get, Delete, sweep, WithCleanupInterval, janitor, Close). Use after any change to memcached/client.go, inmemory/client.go, or how a ttl is passed to a backend, and before trusting a green unit test on expiry.
-sync-commit: 430a6bc9d21e2f503457e1456addedfece8d2b4e
+sync-commit: dec0caff4531e07591c30be355e34b2628c4492a
 ---
 
 # Formal check of the cacheconnector TTL promise
 
 ## The promise and the harm
 
-**Promise.** `Set(ctx, key, value, ttl)` with `ttl > 0` makes the value disappear when the ttl ends, rounded up to a whole second on memcached. With `ttl <= 0` the value never expires.
+**Promise.** `Set(ctx, key, value, ttl)` with `ttl > 0` makes the value disappear when the ttl ends, rounded up to a whole second on memcached. With `ttl <= 0` the value never expires. This is the promise of a cache with no memory limit. With `inmemory.WithMaxMemory` a value can also disappear early or never be stored (see Known limits).
 
 **Harm if broken.** A value that should expire lives forever, so users get stale sessions, tokens or prices. Or a value expires at once or early, so the cache never hits and the database takes the load. Neither shows up as an error.
 
@@ -44,7 +44,7 @@ There are five checks. 1 and 2 cover the TTL promise. 3 and 4 cover the backgrou
 - Bound: every whole second from -5 to 3,000,000 (35 days), each with the extra amounts 0, 1 ns, 500 ms and 999,999,999 ns. That is repeated for seven clock values from 1970 to just before 2038. Plus +/-100 seconds around each switch point (30 days, the `MaxInt32` ceiling, 2^32, the largest ttl a Duration can hold), plus a coarse sweep up to the largest ttl, plus `MinInt64` and `MaxInt64`. About 84 million cases.
 - Assumption: the clock is before 19 Jan 2038. See Known limits.
 
-**2. `inmemory.Client`, in `inmemory/client.go`.** Every sequence of up to 6 operations over 13 operations: `Set` with ttl 0, 1s, 2s or -1s on one of two keys, `Delete` on one of two keys, advance the clock 1s or 2s, and run `sweep`. That is 5.2 million sequences. After every step, `Get` on both keys must match a plain reference: live until the ttl ends, never expired, never lost. After a `sweep`, no expired entry may stay in memory.
+**2. `inmemory.Client`, in `inmemory/client.go`.** Every sequence of up to 6 operations over 13 operations: `Set` with ttl 0, 1s, 2s or -1s on one of two keys, `Delete` on one of two keys, advance the clock 1s or 2s, and run `sweep`. That is 5.2 million sequences. After every step, `Get` on both keys must match a plain reference: live until the ttl ends, never expired, never lost. After a `sweep`, no expired entry may stay in memory. The client is built with `New` and no `WithMaxMemory`, so nothing is evicted. `Set` calls `TrySet`, and the `ttl > 0` line that turns a ttl into a deadline, which the mutants patch, is in `TrySet`.
 
 **3. The cleanup interval, `inmemory.WithCleanupInterval` and `New`, in `inmemory/client.go`.** The janitor calls `time.NewTicker(c.interval)`, which panics on an interval of zero or less, and the panic kills the whole process. The check applies every sequence of up to 3 `WithCleanupInterval` options over 13 durations (`MinInt64`, -1h, -1s, -1ns, 0, 1ns, 1s, 1h, `MaxInt64` and others). After each one the interval must equal the last positive value given, or the one minute default, and must never be zero or negative. It also starts `New()` and a real client for each of 11 durations, waits 50 ms so a crashing janitor would show, then checks `Set`, `Get` and `Close` still work. This is the guard added in #19 (`cd83051`).
 
@@ -66,11 +66,11 @@ There are five checks. 1 and 2 cover the TTL promise. 3 and 4 cover the backgrou
 | Check | Code it describes |
 | --- | --- |
 | `checks/memcached/expiration_test.go` | `memcached/client.go`: `expiration`, `maxRelativeTTL`, and the ttl argument of `Client.Set` |
-| `checks/inmemory/lifetime_test.go` | `inmemory/client.go`: `Client.Set`, `Get`, `Delete`, `sweep`, `entry.expired` |
+| `checks/inmemory/lifetime_test.go` | `inmemory/client.go`: `Client.Set`, `TrySet` (its no-limit branch), `Get`, `Delete`, `sweep`, `entry.expired` |
 | `checks/inmemory/cleanup_test.go` | `inmemory/client.go`: `WithCleanupInterval`, `New` (the default interval), `janitor`, `Close` |
-| `checks/inmemory/concurrent_test.go` (built only under `-race`) | `inmemory/client.go`: the locking in `Get`, `Set` and `sweep` (`Client.mu`) |
+| `checks/inmemory/concurrent_test.go` (built only under `-race`) | `inmemory/client.go`: the locking in `Get`, `Set` and `sweep` (`Client.mu`), on a client with no limit |
 
-`inmemory/cache.go` passes the ttl straight to `Client.Set` and is covered by reading, not by a check. Its `factory` rejects a `cleanup_interval` of zero or less before it reaches `WithCleanupInterval`, and only the repo's unit tests cover that path. `redis/cache.go` clamps a negative ttl to 0 and hands the rest to go-redis, so it is not covered.
+`inmemory/cache.go` is covered by reading, not by a check. The adapter's `Set` passes the ttl to `Client.TrySet` and returns its error, which wraps `cache.ErrOutOfMemory` when a memory limit is set and the write does not fit. Its `factory` rejects a `cleanup_interval` of zero or less before it reaches `WithCleanupInterval`, and passes `max_memory` and `eviction_policy` to `WithMaxMemory` and `WithEvictionPolicy`. Only the repo's unit tests cover those paths. `redis/cache.go` clamps a negative ttl to 0 and hands the rest to go-redis, so it is not covered.
 
 **sync-commit** (the line in the frontmatter) is the commit at which the check was confirmed to describe the covered files. `verify.sh drift` lists covered files that changed after it. When it lists any, re-read the changed code against the table above, update the check or the mutants if needed, run `check` and `mutants`, and only then move `sync-commit` forward to the current commit. Never move it first.
 
@@ -78,4 +78,7 @@ There are five checks. 1 and 2 cover the TTL promise. 3 and 4 cover the backgrou
 
 - **After 19 Jan 2038** the memcached ttl is a 32-bit number, so `expiration` returns `MaxInt32` for every ttl over 30 days, a time already in the past. Those entries would expire at once. The check assumes a clock before that date and does not test it. Nothing today is affected.
 - **Not covered:** the redis and valkey server side, memcached's own handling of the number, clock differences between this machine and the memcached server (an absolute timestamp for a ttl over 30 days shifts by the difference), concurrent callers beyond check 5 (that check runs `Get`, `Set` and `sweep` together on one client, but not `Delete`, and not `Close` against them), and exact janitor timing (check 4 uses wide limits and does not bound how often the janitor runs), and the `cleanup_interval` DSN parameter.
+- **A cache with a memory limit is not covered.** Every check builds its client with no `WithMaxMemory`. With a limit, `TrySet` goes through `setLimited` in `inmemory/evict.go`. A policy can then evict a live key before its ttl ends, and the write can fail with `cache.ErrOutOfMemory` and store nothing. That early loss is intended (README, "Memory limits and eviction", and the `TrySet` doc comment), so it is not a bug, but the promise above does not hold for it and no check proves what does. Shown by breaking it: with `setLimited` storing a zero deadline, so a limited value never expires, `check` still passes. The repo's unit tests in `inmemory/evict_test.go` do fail on that break, and they are the only cover.
+- **Drift cannot see `inmemory/evict.go`.** The `COVERED` list in `scripts/verify.sh` names `memcached/client.go`, `inmemory/client.go` and `inmemory/cache.go` only, so `drift` does not report a change to `evict.go`, where the limit and eviction code lives. Add it to `COVERED` if a check is written for it.
+- **`Get` also writes when a limit is set.** It updates the entry's access tick and count with atomics under the read lock. Check 5 runs with no limit, so it does not exercise that.
 - A pass is a pass inside the bounds above, not a proof for every input.
