@@ -22,6 +22,11 @@ func factory(_ context.Context, u *url.URL) (cache.Cache, error) {
 		}
 		opts = append(opts, WithCleanupInterval(d))
 	}
+	l, err := cache.LimitsFromQuery(u.Query())
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, WithMaxMemory(l.MaxMemory), WithEvictionPolicy(l.Policy))
 	return NewCache(New(opts...)), nil
 }
 
@@ -42,8 +47,7 @@ func (a adapter) Set(ctx context.Context, key string, value []byte, ttl time.Dur
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	a.client.Set(key, string(value), ttl)
-	return nil
+	return a.client.TrySet(key, string(value), ttl)
 }
 
 func (a adapter) Delete(ctx context.Context, key string) error {
