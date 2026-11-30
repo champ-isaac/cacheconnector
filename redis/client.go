@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	cache "github.com/champ-isaac/cacheconnector"
 )
 
 type Client struct {
@@ -28,6 +31,7 @@ type Client struct {
 	enableTLS    bool
 	caCertPath   string
 	serverName   string
+	limits       cache.Limits
 }
 
 type Option func(*Client)
@@ -93,6 +97,27 @@ func WithServerName(serverName string) Option {
 	}
 }
 
+// WithMaxMemory makes New set the server's memory limit to n bytes with CONFIG
+// SET maxmemory once the server answers its Ping. With n <= 0 there is no limit
+// and New sends nothing. CONFIG SET is server wide and lasts until the server
+// restarts, so the limit applies to every client of that server.
+func WithMaxMemory(n int64) Option {
+	return func(c *Client) {
+		c.limits.MaxMemory = n
+	}
+}
+
+// WithEvictionPolicy sets the policy that New applies with CONFIG SET
+// maxmemory-policy when WithMaxMemory sets a limit. The default is noeviction,
+// as in Redis. Without a limit the policy has no effect and New sends nothing.
+// CONFIG SET is server wide and lasts until the server restarts, so the policy
+// applies to every client of that server.
+func WithEvictionPolicy(p cache.EvictionPolicy) Option {
+	return func(c *Client) {
+		c.limits.Policy = p
+	}
+}
+
 func New(ctx context.Context, opts ...Option) (*Client, error) {
 	client := &Client{
 		addr:         "127.0.0.1:6379",
@@ -103,6 +128,7 @@ func New(ctx context.Context, opts ...Option) (*Client, error) {
 		readTimeout:  2 * time.Second,
 		writeTimeout: 2 * time.Second,
 		enableTLS:    false,
+		limits:       cache.Limits{Policy: cache.NoEviction},
 	}
 
 	for _, opt := range opts {
@@ -140,6 +166,16 @@ func New(ctx context.Context, opts ...Option) (*Client, error) {
 	if err := rsClient.Ping(ctx).Err(); err != nil {
 		_ = rsClient.Close()
 		return nil, err
+	}
+	if l := client.limits; l.Enabled() {
+		err := rsClient.ConfigSet(ctx, "maxmemory-policy", string(l.Policy)).Err()
+		if err == nil {
+			err = rsClient.ConfigSet(ctx, "maxmemory", strconv.FormatInt(l.MaxMemory, 10)).Err()
+		}
+		if err != nil {
+			_ = rsClient.Close()
+			return nil, fmt.Errorf("redis: could not apply the memory limit (max_memory %d, eviction_policy %s): %w", l.MaxMemory, l.Policy, err)
+		}
 	}
 	client.raw = rsClient
 	client.pipe = client.raw.Pipeline()

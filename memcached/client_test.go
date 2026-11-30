@@ -103,6 +103,21 @@ func TestFactoryFromEnv(t *testing.T) {
 	require.NoError(t, c.Close())
 }
 
+func TestFactoryRefusesServerStartupOptions(t *testing.T) {
+	srv := newFakeServer(t)
+	for _, q := range []string{"max_memory=64mb", "eviction_policy=allkeys-lru", "max_memory=0"} {
+		_, err := cache.Open(ctx, "memcached://"+srv.Addr()+"?"+q)
+		assert.EqualError(t, err, "memcached: max_memory and eviction_policy are server startup options (-m, -M) and cannot be set from the client", q)
+	}
+	_, err := cache.FromConfig(ctx, cache.Config{Driver: "memcached", EvictionPolicy: "volatile-lru"})
+	assert.ErrorContains(t, err, "cannot be set from the client", "the config file keys are refused too")
+
+	c, err := cache.Open(ctx, "memcached://"+srv.Addr()+"?max_memory=&eviction_policy=")
+	require.NoError(t, err, "empty values are ignored")
+	assert.NoError(t, c.Ping(ctx))
+	require.NoError(t, c.Close())
+}
+
 func TestErrors(t *testing.T) {
 	down := New([]string{"127.0.0.1:1"}, WithTimeout(200*time.Millisecond))
 	defer func() { _ = down.Close() }()
