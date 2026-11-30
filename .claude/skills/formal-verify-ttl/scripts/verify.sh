@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Formal TTL check for cacheconnector.
-#   verify.sh check     run the five checks against the real code (about 15 s)
+#   verify.sh check     run the six checks against the real code (about 15 s)
 #   verify.sh mutants   break the code on purpose, once per mutant, and confirm each break is caught
 #   verify.sh fuzz [d]  extra random search on memcached expiration, default 30s
 #   verify.sh drift     list covered files that changed since the sync commit
@@ -10,7 +10,7 @@ set -u
 SKILL="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$SKILL/../../.." && pwd)"
 SYNC="$(sed -n 's/^sync-commit: //p' "$SKILL/SKILL.md" | head -1)"
-COVERED="memcached/client.go inmemory/client.go inmemory/cache.go"
+COVERED="memcached/client.go inmemory/client.go inmemory/cache.go inmemory/evict.go"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$REPO"
@@ -18,19 +18,20 @@ cd "$REPO"
 overlay() { # overlay <out.json> [<repo-relative real file> <replacement>]
   out=$1; shift
   {
-    printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s"' \
+    printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s"' \
       "$REPO/memcached/zz_formal_test.go" "$SKILL/checks/memcached/expiration_test.go" \
       "$REPO/inmemory/zz_formal_test.go" "$SKILL/checks/inmemory/lifetime_test.go" \
       "$REPO/inmemory/zz_formal_cleanup_test.go" "$SKILL/checks/inmemory/cleanup_test.go" \
-      "$REPO/inmemory/zz_formal_concurrent_test.go" "$SKILL/checks/inmemory/concurrent_test.go"
+      "$REPO/inmemory/zz_formal_concurrent_test.go" "$SKILL/checks/inmemory/concurrent_test.go" \
+      "$REPO/inmemory/zz_formal_limited_test.go" "$SKILL/checks/inmemory/limited_test.go"
     [ $# -eq 2 ] && printf ',"%s":"%s"' "$REPO/$1" "$2"
     printf '}}'
   } > "$out"
 }
 
-run() { # run <overlay.json> [packages]: every check, then check 5, which is built only under -race
+run() { # run <overlay.json> [packages]: every check, then check 5, which is built only under -race. PATTERN narrows the plain run.
   pkgs=${2:-./memcached ./inmemory}
-  go test -count=1 -overlay "$1" -run 'TestFormal' $pkgs || return 1
+  go test -count=1 -overlay "$1" -run "${PATTERN:-TestFormal}" $pkgs || return 1
   case " $pkgs " in
     *" ./inmemory "*) go test -race -count=1 -overlay "$1" -run 'TestFormalConcurrent' ./inmemory ;;
   esac
@@ -80,6 +81,14 @@ case "${1:-}" in
     mutate "inmemory: Close can close the stop channel twice (stopOnce removed)" inmemory/client.go 's/c\.stopOnce\.Do\(func\(\) \{ close\(c\.stop\) \}\)/close(c.stop)/' || bad=1
     mutate "inmemory: sweep takes only a read lock (a data race with Get)" inmemory/client.go 's/(func \(c \*Client\) sweep\(\) \{\n\tnow := c\.now\(\)\n\t)c\.mu\.Lock\(\)\n\tdefer c\.mu\.Unlock\(\)/${1}c.mu.RLock()\n\tdefer c.mu.RUnlock()/' || bad=1
     mutate "inmemory: sweep never deletes"                     inmemory/client.go  's/if e\.expired\(now\) \{/if e.expired(now) \&\& false {/'        || bad=1
+    # the limited write path: only check 6 can see these, so only it runs
+    export PATTERN=TestFormalLimited
+    mutate "limited: a write stores a zero deadline, so a ttl never ends"   inmemory/evict.go 's/e\.value, e\.expires, e\.size = value, expires, size/e.value, e.expires, e.size = value, time.Time{}, size/' || bad=1
+    mutate "limited: expired keys are not reclaimed before a write is rejected" inmemory/evict.go 's/if v == nil && c\.reclaimExpired\(now, e\) \{/if false \&\& c.reclaimExpired(now, e) {/' || bad=1
+    mutate "limited: an earlier deadline does not lower the reclaim bound"  inmemory/evict.go 's/if has && expires\.Before\(l\.nextExpiry\) \{/if false {/' || bad=1
+    mutate "limited: an entry that exactly fits is rejected"               inmemory/evict.go 's/for l\.used-old\+size > l\.max \{/for l.used-old+size >= l.max {/' || bad=1
+    mutate "limited: an overwrite forgets the old size, so the count drifts" inmemory/evict.go 's/l\.used \+= size - old/l.used += size/' || bad=1
+    mutate "limited: a volatile policy may evict a key that has no ttl"      inmemory/evict.go 's/if !l\.spec\.Evictable\(false\) \{/if false {/' || bad=1
     exit $bad ;;
   fuzz)
     echo "fuzzing needs the check file inside the package, copying it for this run only"
