@@ -1,10 +1,54 @@
-# Cache service
+# cacheconnector
 
-A small Go module with one `cache.Cache` interface over several key/value backends: **Redis**, **Valkey**, **Memcached** and **in-memory**. One binary can hold every backend, and the program picks one at start-up from a YAML config file (or a DSN, or an environment variable). Changing the driver is a config edit and a restart, not a rebuild. A program that wants a smaller binary can import only the backends it needs. For Redis-specific features there is also `redis.Client` (go-redis v9). The module owns the connection settings: other programs load them through it and do not define their own.
+cacheconnector is a Go module that puts one small interface, `cache.Cache` (`Get`, `Set`, `Delete`, `Ping`, `Close`), in front of **Redis**, **Valkey**, **Memcached** and an **in-memory** store. You write your code once against the interface. A YAML file, a DSN or an environment variable picks the backend when the program starts.
 
-Module path: `github.com/champ-isaac/cacheconnector`. Needs Go 1.26.
+## What it does for your project
 
-## What is in it
+- **Change backends without changing code.** Use the in-memory backend in tests and local development, and Redis or Valkey in production. Switching is a config edit and a restart, not a rebuild.
+- **The same behaviour on every backend.** One contract suite runs against each of them, so a miss is always `cache.ErrNotFound`, deleting a missing key is never an error, and a slice you get back is yours to change.
+- **A cache that cannot grow without a bound.** The in-memory backend has a default limit of 256 MB with the `allkeys-lru` policy. All eight Redis eviction policies are available through the same two settings, `max_memory` and `eviction_policy`. They are applied to a Redis or Valkey server, and Memcached refuses them with a clear error. A write that does not fit returns `cache.ErrOutOfMemory`.
+- **One place for connection settings.** Other programs load them through this module and do not define their own.
+- **Mistakes show up at start-up.** The config file is strict, so a typo or a bad value fails before the first request. Errors never contain the DSN, so a password does not reach your logs.
+- **One TTL rule.** A positive ttl expires the value and a ttl of zero or less never does. The module handles Memcached's whole-second rounding and its 2038 limit for you.
+- **A way out to Redis itself.** `redis.Client` gives you go-redis v9 for transactions, pipelines and any command.
+
+Two things to know first. The in-memory backend is per process, so it is not for sharing between replicas. And switching drivers in a running system is a data migration, not a toggle (see [Before you switch drivers](#before-you-switch-drivers)).
+
+Module path `github.com/champ-isaac/cacheconnector`. Needs Go 1.26.
+
+## Quick start
+
+```go
+import (
+    "github.com/champ-isaac/cacheconnector"
+    _ "github.com/champ-isaac/cacheconnector/all" // every backend, or import just one
+)
+```
+
+Name the backend in a file:
+
+```yaml
+# cache.yaml
+driver: inmemory   # inmemory | redis | valkey | memcached
+```
+
+Open it and use it:
+
+```go
+c, err := cache.FromFile(ctx, "cache.yaml")
+if err != nil { return err }
+defer c.Close()
+
+err = c.Set(ctx, "user:42", []byte("ada"), time.Hour) // ttl 0 or less means no expiry
+v, err := c.Get(ctx, "user:42")
+if errors.Is(err, cache.ErrNotFound) { /* a miss */ }
+```
+
+To run on Redis, change the file to `driver: redis` and set `REDIS_ADDR`, or give a `url:`. Nothing else changes.
+
+Jump to: [Packages](#packages) · [Use](#use) · [Config file](#choosing-the-driver-from-a-config-file) · [Memory limits](#memory-limits-and-eviction) · [Extending](#extending) · [Architecture](#architecture) · [Development](#development)
+
+## Packages
 
 | Package | What it does |
 |---|---|
@@ -25,66 +69,6 @@ import (
 )
 ```
 
-## Choosing the driver from a config file
-
-The usual way to use the module. Compile with `all`, name the driver in a YAML file, and read it at start-up:
-
-```yaml
-# cache.yaml
-driver: redis                          # inmemory | redis | valkey | memcached
-url: "redis://:secret@10.0.0.5:6379/0"  # optional DSN. Its scheme must agree with driver
-max_memory: 256mb                      # optional memory limit. 0 means no limit. Unset: 256mb on inmemory
-eviction_policy: allkeys-lru           # optional. Unset: allkeys-lru with the default limit, noeviction with a max_memory you set. See Memory limits and eviction
-```
-
-Set `driver`, `url`, or both. A file that sets neither is an error. `max_memory` and `eviction_policy` are optional and are explained in [Memory limits and eviction](#memory-limits-and-eviction).
-
-```go
-c, err := cache.FromFile(ctx, "cache.yaml")
-```
-
-To use another driver, change `driver:` and restart the process. Nothing is recompiled, because every driver is already in the binary and `FromFile` only looks the name up in the registry.
-
-- With only `driver:`, the backend reads its own settings from its environment variables (`REDIS_ADDR`, `MEMCACHED_ADDRS`, ...). With `url:`, the DSN carries them (see DSNs below).
-- **Neither `driver` nor `url` is an error.** An empty file, a file with only comments, and blank values all fail with `cache: config <path> sets neither driver nor url`. Nothing silently falls back to `inmemory`.
-- **`driver` and `url` must agree.** If both are set, the `url` scheme must be the driver name or its TLS variant. Each backend declares its own TLS pair when it registers (see "Adding a backend"): `redis` declares `rediss` and `valkey` declares `valkeys`, so `driver: redis` accepts `redis://` and `rediss://`, but a typo such as `driver: redi` with `url: redis://…` is an error. Anything else is an error too, for example `driver: redis` with `url: memcached://host:11211` fails with `cache: driver "redis" does not match the url scheme "memcached"`. The error never prints the URL.
-- **One YAML document only.** A file with a second document that has content (after a `---` line) is rejected with `cache: config <path> has more than one YAML document`, so the second one is never ignored silently. Empty documents (nothing in them, or only a comment) are skipped wherever they are, so a stray `---` before the config or after it is accepted. A file that has only empty documents fails with the neither-`driver`-nor-`url` error above. A syntax error in a later document is reported as a syntax error (see below).
-- Unknown keys are an error, so a typo such as `drivr:` fails at start-up instead of silently selecting a default. The error does not name the key (see below).
-- **Unknown driver error.** A name that is not registered fails with this text (the list is what the `all` package registers):
-
-  ```
-  cache: unknown backend "nope" (registered: inmemory, memcached, redis, rediss, valkey, valkeys); did you import its package?
-  ```
-
-  It names the driver you wrote and lists the registered drivers. It never echoes a DSN or URL: a value that is not a plain name, such as a DSN put in `driver:` by mistake, is shown as `(not a valid name)`, so a password in it does not reach logs. A DSN in `url:` with an unknown scheme is reported by its scheme only.
-- **Quote the DSN.** Some DSNs are not valid as plain YAML. For example `url: inmemory:` fails to parse with a YAML syntax error, so write `url: "inmemory:"`.
-- **YAML errors name the file and the stage, never the parser's message**, because that message can quote text from the file, such as a password. The two forms are `cache: parse config <path>: YAML syntax error` (the file is not valid YAML) and:
-
-  ```
-  cache: parse config <path>: invalid YAML content (expected one mapping with only the keys "driver", "url", "max_memory" and "eviction_policy", each set once, and text values)
-  ```
-
-  The second form is valid YAML that this config does not accept. One message covers every such case: an unknown key (such as `drivr:`), a duplicate key (`driver:` twice), a document that is not a mapping (a plain scalar such as `inmemory`, or a list), and a value that is not text (such as `driver: [redis]`). To find the problem, check the file yourself; the error gives no line number.
-- If your program already has its own config struct, embed `cache.Config` (it has the same `driver` and `url` yaml keys) and call `cache.FromConfig(ctx, cfg.Cache)`. The file is then read by your loader, not by this module. `FromConfig` checks that `driver` and `url` agree, as above. Only `FromFile` rejects a config that sets neither; `FromConfig` with both empty opens `inmemory`.
-- The driver is chosen once, when the program starts. Changing the file while the process runs has no effect.
-- The tradeoff: the binary contains every client library (go-redis, gomemcache), so it is bigger than one that imports a single backend.
-- **Which driver is running.** `Cache` has no name method, and `%T` cannot tell `redis` from `valkey` (both print `redis.adapter`). Read the resolved driver from the config instead. `Config.DriverName()` returns the backend name that `FromConfig` opens: the `url` scheme if `url` is set, else `driver`, else `inmemory`, in lower case. `FromFile` is `ReadConfig` followed by `FromConfig`, so to log the driver, call those two yourself:
-
-  ```go
-  cfg, err := cache.ReadConfig("cache.yaml")   // reads and checks the file, opens nothing
-  if err != nil { ... }
-  log.Printf("cache driver: %s", cfg.DriverName())
-  c, err := cache.FromConfig(ctx, cfg)         // same as cache.FromFile(ctx, "cache.yaml")
-  ```
-
-  With an embedded `cache.Config`, call `cfg.Cache.DriverName()` the same way. This is better than logging `cfg.Driver`, which is empty when the default applies and is overridden by `url`. `DriverName` does not check that the backend is registered or that `url` and `driver` agree; `FromConfig` does that. It returns `""` when the value is not a plain name or `url` does not parse, so a DSN never ends up in a log line. The `Cache` interface is unchanged, and the value returned by `FromFile` and `FromConfig` is the backend's own type, not a wrapper.
-- `FromEnv` does not use the agreement check: `CACHE_URL` still wins over `CACHE_BACKEND` (see Environment).
-
-### Before you switch drivers
-
-- **Switching is a data migration, not a toggle.** In a rolling restart, replicas on `inmemory` and replicas on `redis` do not share deletes, so reads can be stale for up to the TTL. The new driver also starts empty, so the origin of the data can see a burst of load, and this module has no protection against that. Try a rolling restart in staging first.
-- **The drivers are not fully interchangeable.** Memcached rejects keys longer than 250 bytes or with spaces or control characters (`memcache.ErrMalformedKey`), and it rounds a TTL up to whole seconds. A switch to memcached can start fine and then fail at the first `Set` with such a key, not at start-up. Test the switch in staging. More in "Backend differences" below.
-
 ## Use
 
 ```go
@@ -99,7 +83,7 @@ v, err := c.Get(ctx, "key")                         // cache.ErrNotFound on a mi
 err = c.Delete(ctx, "key")                          // deleting a missing key is not an error
 ```
 
-Values are `[]byte`. A returned slice is yours to modify. Every backend passes the same tests (`cachetest`), so code written against `cache.Cache` behaves the same on all of them, with the exceptions below.
+Values are `[]byte`. A returned slice is yours to modify. Every backend passes the same tests (`cachetest`), so code written against `cache.Cache` behaves the same on all of them, with the exceptions in "Backend differences".
 
 ### DSNs
 
@@ -136,39 +120,76 @@ Values are trimmed. A bad `REDIS_DB` is reported by name, and an empty password 
 - **Memory limits** work differently on each backend: in-memory enforces them, Redis and Valkey have them applied to the server with `CONFIG SET`, and Memcached refuses them. See Memory limits and eviction.
 - Anything beyond the five methods, such as Redis hashes, pipelines and transactions, is on `redis.Client`, below.
 
-### Adding a backend
+## Choosing the driver from a config file
 
-Write a type that implements `cache.Cache` and register a factory in `init`:
+The usual way to use the module. Compile with `all`, name the driver in a YAML file, and read it at start-up:
 
-```go
-func init() { cache.Register("mystore", func(ctx context.Context, u *url.URL) (cache.Cache, error) { ... }) }
+```yaml
+# cache.yaml
+driver: redis                          # inmemory | redis | valkey | memcached
+url: "redis://:secret@10.0.0.5:6379/0"  # optional DSN. Its scheme must agree with driver
+max_memory: 256mb                      # optional memory limit. 0 means no limit. Unset: 256mb on inmemory
+eviction_policy: allkeys-lru           # optional. Unset: allkeys-lru with the default limit, noeviction with a max_memory you set. See Memory limits and eviction
 ```
 
-If the backend also has a TLS scheme, register that scheme too and name it with `cache.WithTLS` on the plain one:
+Set `driver`, `url`, or both. A file that sets neither is an error. `max_memory` and `eviction_policy` are optional and are explained in [Memory limits and eviction](#memory-limits-and-eviction).
 
 ```go
-func init() {
-    cache.Register("mystore", factory, cache.WithTLS("mystores")) // declares the pair
-    cache.Register("mystores", tlsFactory)                        // the TLS scheme still needs its own Register
-}
+c, err := cache.FromFile(ctx, "cache.yaml")
 ```
 
-`WithTLS` only records that `mystores` is the TLS variant of `mystore`. With it, a config file with `driver: mystore` accepts `url: "mystores://…"` as well as `url: "mystore://…"`. Without it, a driver and a `url` with a different scheme are an error, because `driver` and `url` must agree. `Register` panics, and leaves the registry unchanged, if the `WithTLS` scheme is empty or the same as the scheme, or if the scheme is registered twice. A call with no option works as before. The `redis` and `valkey` packages declare their pairs this way (`cache.WithTLS("rediss")` and `cache.WithTLS("valkeys")`). The root package holds no TLS pair of its own. (It still names `inmemory`, as the default when nothing else is set.)
+To use another driver, change `driver:` and restart the process. Nothing is recompiled, because every driver is already in the binary and `FromFile` only looks the name up in the registry.
 
-Then run it through `cachetest.Run(t, newCache, advance)` in its tests. That is what keeps the backends interchangeable.
+### What the file may contain
 
-### As a Redis client
+- With only `driver:`, the backend reads its own settings from its environment variables (`REDIS_ADDR`, `MEMCACHED_ADDRS`, ...). With `url:`, the DSN carries them (see [DSNs](#dsns)).
+- **Neither `driver` nor `url` is an error.** An empty file, a file with only comments, and blank values all fail with `cache: config <path> sets neither driver nor url`. Nothing silently falls back to `inmemory`.
+- **`driver` and `url` must agree.** If both are set, the `url` scheme must be the driver name or its TLS variant. Each backend declares its own TLS pair when it registers (see "Adding a backend"): `redis` declares `rediss` and `valkey` declares `valkeys`, so `driver: redis` accepts `redis://` and `rediss://`, but a typo such as `driver: redi` with `url: redis://…` is an error. Anything else is an error too, for example `driver: redis` with `url: memcached://host:11211` fails with `cache: driver "redis" does not match the url scheme "memcached"`. The error never prints the URL.
+- **One YAML document only.** A file with a second document that has content (after a `---` line) is rejected with `cache: config <path> has more than one YAML document`, so the second one is never ignored silently. Empty documents (nothing in them, or only a comment) are skipped wherever they are, so a stray `---` before the config or after it is accepted. A file that has only empty documents fails with the neither-`driver`-nor-`url` error above. A syntax error in a later document is reported as a syntax error (see "YAML errors" below).
+- **Quote the DSN.** Some DSNs are not valid as plain YAML. For example `url: inmemory:` fails to parse with a YAML syntax error, so write `url: "inmemory:"`.
 
-`redis.FromEnv` always uses Redis and ignores `CACHE_BACKEND`. `Raw()` returns the go-redis client, which has transactions (`TxPipeline`, `Watch`) and any command through `Do`:
+### When it fails
 
-```go
-c, err := redis.FromEnv(ctx)   // connects and pings; returns an error if Redis is unreachable
-defer c.Close()
-rdb := c.Raw()                  // *redis.Client from github.com/redis/go-redis/v9
-err = rdb.Do(ctx, "WAITAOF", 1, 0, 100).Err()
-```
+- Unknown keys are an error, so a typo such as `drivr:` fails at start-up instead of silently selecting a default. The error does not name the key (see "YAML errors" below).
+- **Unknown driver error.** A name that is not registered fails with this text (the list is what the `all` package registers):
 
-Hashes, sets, pipelines and scan helpers are on `redis.Client` too. `Client.Pipe()` is one shared pipeliner and is not safe for concurrent use. Use `Raw().Pipeline()` per caller instead.
+  ```
+  cache: unknown backend "nope" (registered: inmemory, memcached, redis, rediss, valkey, valkeys); did you import its package?
+  ```
+
+  It names the driver you wrote and lists the registered drivers. It never echoes a DSN or URL: a value that is not a plain name, such as a DSN put in `driver:` by mistake, is shown as `(not a valid name)`, so a password in it does not reach logs. A DSN in `url:` with an unknown scheme is reported by its scheme only.
+- **YAML errors name the file and the stage, never the parser's message**, because that message can quote text from the file, such as a password. The two forms are `cache: parse config <path>: YAML syntax error` (the file is not valid YAML) and:
+
+  ```
+  cache: parse config <path>: invalid YAML content (expected one mapping with only the keys "driver", "url", "max_memory" and "eviction_policy", each set once, and text values)
+  ```
+
+  The second form is valid YAML that this config does not accept. One message covers every such case: an unknown key (such as `drivr:`), a duplicate key (`driver:` twice), a document that is not a mapping (a plain scalar such as `inmemory`, or a list), and a value that is not text (such as `driver: [redis]`). To find the problem, check the file yourself; the error gives no line number.
+
+### In your own program
+
+- If your program already has its own config struct, embed `cache.Config` (it has the same `driver` and `url` yaml keys) and call `cache.FromConfig(ctx, cfg.Cache)`. The file is then read by your loader, not by this module. `FromConfig` checks that `driver` and `url` agree, as above. Only `FromFile` rejects a config that sets neither; `FromConfig` with both empty opens `inmemory`.
+- **Which driver is running.** `Cache` has no name method, and `%T` cannot tell `redis` from `valkey` (both print `redis.adapter`). Read the resolved driver from the config instead. `Config.DriverName()` returns the backend name that `FromConfig` opens: the `url` scheme if `url` is set, else `driver`, else `inmemory`, in lower case. `FromFile` is `ReadConfig` followed by `FromConfig`, so to log the driver, call those two yourself:
+
+  ```go
+  cfg, err := cache.ReadConfig("cache.yaml")   // reads and checks the file, opens nothing
+  if err != nil { ... }
+  log.Printf("cache driver: %s", cfg.DriverName())
+  c, err := cache.FromConfig(ctx, cfg)         // same as cache.FromFile(ctx, "cache.yaml")
+  ```
+
+  With an embedded `cache.Config`, call `cfg.Cache.DriverName()` the same way. This is better than logging `cfg.Driver`, which is empty when the default applies and is overridden by `url`. `DriverName` does not check that the backend is registered or that `url` and `driver` agree; `FromConfig` does that. It returns `""` when the value is not a plain name or `url` does not parse, so a DSN never ends up in a log line. The `Cache` interface is unchanged, and the value returned by `FromFile` and `FromConfig` is the backend's own type, not a wrapper.
+- `FromEnv` does not use the agreement check: `CACHE_URL` still wins over `CACHE_BACKEND` (see Environment).
+
+### The driver is fixed at start-up
+
+- The driver is chosen once, when the program starts. Changing the file while the process runs has no effect.
+- The tradeoff: the binary contains every client library (go-redis, gomemcache), so it is bigger than one that imports a single backend.
+
+### Before you switch drivers
+
+- **Switching is a data migration, not a toggle.** In a rolling restart, replicas on `inmemory` and replicas on `redis` do not share deletes, so reads can be stale for up to the TTL. The new driver also starts empty, so the origin of the data can see a burst of load, and this module has no protection against that. Try a rolling restart in staging first.
+- **The drivers are not fully interchangeable.** Memcached rejects keys longer than 250 bytes or with spaces or control characters (`memcache.ErrMalformedKey`), and it rounds a TTL up to whole seconds. A switch to memcached can start fine and then fail at the first `Set` with such a key, not at start-up. Test the switch in staging. More in "Backend differences" below.
 
 ## Memory limits and eviction
 
@@ -230,50 +251,41 @@ n := cache.DefaultMaxMemory()        // the current default, in bytes
 | `redis`, `valkey` | The server owns memory and eviction. When `max_memory` is set, the client sends `CONFIG SET maxmemory` and `CONFIG SET maxmemory-policy` once, at connect time. This changes the **server**, for every client of it, until it restarts. It needs permission to run `CONFIG`, so managed services often refuse, and then opening the cache fails with an error that says the limit could not be applied. With no `max_memory`, nothing is sent: the 256 MB default is for `inmemory` only. The policy is sent first and the limit second, so a refusal stops at the first command and the limit stays as it was; if the policy is accepted and only the limit is refused, the server keeps the new policy with its old limit and nothing is rolled back. The server's `OOM command not allowed` reply is returned as `cache.ErrOutOfMemory` |
 | `memcached` | Not available from the client. Memory and eviction are server start-up options (`-m`, and `-M` to refuse writes when full). Setting `max_memory` or `eviction_policy` is an error, not a silent no-op |
 
-## Tests
+## Extending
 
-```
-go test -race -coverpkg=./... -cover ./...                   # unit tests, 100% coverage
-docker compose up -d redis && go test -tags integration ./redis/tests   # against the redis container on 127.0.0.1:6381
-docker compose up -d valkey && go test -tags integration ./valkey/tests   # against the valkey container on 127.0.0.1:6380
-docker compose up -d memcached && go test -tags integration ./memcached/tests   # against the memcached container on 127.0.0.1:11211
-MEMCACHED_TEST_FLUSH=1 go test -tags integration ./memcached/tests   # same, when the memcached server already holds data (see below)
-```
+### Adding a backend
 
-The valkey tests connect with password `user` and use database 1, which they flush before and after the run, so data in other databases is left alone. Both new packages also run the shared `cachetest` contract, and its TTL cases sleep for real.
+Write a type that implements `cache.Cache` and register a factory in `init`:
 
-Memcached has no databases, so the memcached tests flush the whole server before and after the run. To protect data they do not own, they first count the live items on `127.0.0.1:11211` and refuse to run if there are any, unless `MEMCACHED_TEST_FLUSH=1` is set. On an empty server (a fresh `memcached` container) the variable is not needed. If the server holds data, the tests need `MEMCACHED_TEST_FLUSH=1` to run, and it will be wiped. Run them only against the compose container.
-
-Redis and Valkey run against miniredis, and Memcached against an in-process fake server, so the unit tests need no Docker. `-coverpkg=./...` counts the shared `cachetest` package, which the backends exercise.
-
-`go.mod` is vendored locally (`vendor/` is not committed). Run `go mod vendor` after changing dependencies.
-
-### Docker compose services
-
-`docker-compose.yaml` starts a real server for each backend that needs one. `docker compose up -d` starts all of them; the unit tests above do not need any.
-
-| Service | Image | Host port → container port | Authentication | Settings for this module |
-|---|---|---|---|---|
-| `redis` | `redis:latest` | `6381` → `6379` | `--requirepass user` | the integration tests connect to `127.0.0.1:6381` as user `default` with password `user` |
-| `valkey` | `valkey/valkey:latest` | `6380` → `6379` | `--requirepass user` | `VALKEY_ADDR=127.0.0.1:6380 VALKEY_PASSWORD=user`, or the DSN `valkey://:user@127.0.0.1:6380/0` |
-| `memcached` | `memcached:latest` | `11211` → `11211` | none | `MEMCACHED_ADDRS=127.0.0.1:11211`, or the DSN `memcached://127.0.0.1:11211` |
-| `redis-ui` | `redis/redisinsight:latest` | `5540` → `5540` | n/a | RedisInsight web UI. It reaches `redis` with `RI_REDIS_HOST=redis`, `RI_REDIS_PORT=6379`, `RI_REDIS_USERNAME=default` and `RI_REDIS_PASSWORD=user` |
-
-- **Why `redis` is on host port 6381.** Host port 6379 is held by Colima's SSH forwarder for another running container, so the `redis` service is published on host port 6381 and container port 6379. Inside the compose network `redis` is still on 6379, which is why `redis-ui` uses `RI_REDIS_PORT=6379`. The Redis integration test uses `127.0.0.1:6381` for this reason.
-- **Why `valkey` is on host port 6380.** The container listens on 6379, and the host port is 6380, next to `redis` on 6381.
-- **`memcached`** has no authentication. 11211 is the default the memcached backend uses.
-- **`inmemory`** runs inside the Go process, so it has no container.
-
-## Benchmarks
-
-[Benchmark.md](Benchmark.md) reports a five-round comparison of the backends: method, environment, one table per operation, and a summary. To run one round against the compose services:
-
-```
-docker compose up -d redis valkey memcached
-go test -tags integration -p 1 -run '^$' -bench . -benchmem -count=1 ./...   # one round; repeat for more rounds
+```go
+func init() { cache.Register("mystore", func(ctx context.Context, u *url.URL) (cache.Cache, error) { ... }) }
 ```
 
-The memcached benchmarks flush the whole server, with the same guard as the memcached tests above.
+If the backend also has a TLS scheme, register that scheme too and name it with `cache.WithTLS` on the plain one:
+
+```go
+func init() {
+    cache.Register("mystore", factory, cache.WithTLS("mystores")) // declares the pair
+    cache.Register("mystores", tlsFactory)                        // the TLS scheme still needs its own Register
+}
+```
+
+`WithTLS` only records that `mystores` is the TLS variant of `mystore`. With it, a config file with `driver: mystore` accepts `url: "mystores://…"` as well as `url: "mystore://…"`. Without it, a driver and a `url` with a different scheme are an error, because `driver` and `url` must agree. `Register` panics, and leaves the registry unchanged, if the `WithTLS` scheme is empty or the same as the scheme, or if the scheme is registered twice. A call with no option works as before. The `redis` and `valkey` packages declare their pairs this way (`cache.WithTLS("rediss")` and `cache.WithTLS("valkeys")`). The root package holds no TLS pair of its own. (It still names `inmemory`, as the default when nothing else is set.)
+
+Then run it through `cachetest.Run(t, newCache, advance)` in its tests. That is what keeps the backends interchangeable.
+
+### As a Redis client
+
+`redis.FromEnv` always uses Redis and ignores `CACHE_BACKEND`. `Raw()` returns the go-redis client, which has transactions (`TxPipeline`, `Watch`) and any command through `Do`:
+
+```go
+c, err := redis.FromEnv(ctx)   // connects and pings; returns an error if Redis is unreachable
+defer c.Close()
+rdb := c.Raw()                  // *redis.Client from github.com/redis/go-redis/v9
+err = rdb.Do(ctx, "WAITAOF", 1, 0, 100).Err()
+```
+
+Hashes, sets, pipelines and scan helpers are on `redis.Client` too. `Client.Pipe()` is one shared pipeliner and is not safe for concurrent use. Use `Raw().Pipeline()` per caller instead.
 
 ## Architecture
 
@@ -331,4 +343,49 @@ The settings cross two boundaries, and each is checked once. At the config bound
 
 The in-memory backend keeps its map and adds, only when a limit is set, two index slices (every entry, and the entries that have a TTL), a running byte count, and a per-entry access tick and counter. A write that does not fit evicts under the same write lock that already guards the map. `Get` still takes only the read lock: it updates the tick and counter with atomics. With `max_memory: 0` none of this exists, which keeps the unlimited path as it was. Without that setting, the default limit makes it exist.
 
+## Development
 
+### Tests
+
+```
+go test -race -coverpkg=./... -cover ./...                   # unit tests, 100% coverage
+docker compose up -d redis && go test -tags integration ./redis/tests   # against the redis container on 127.0.0.1:6381
+docker compose up -d valkey && go test -tags integration ./valkey/tests   # against the valkey container on 127.0.0.1:6380
+docker compose up -d memcached && go test -tags integration ./memcached/tests   # against the memcached container on 127.0.0.1:11211
+MEMCACHED_TEST_FLUSH=1 go test -tags integration ./memcached/tests   # same, when the memcached server already holds data (see below)
+```
+
+The valkey tests connect with password `user` and use database 1, which they flush before and after the run, so data in other databases is left alone. Both new packages also run the shared `cachetest` contract, and its TTL cases sleep for real.
+
+Memcached has no databases, so the memcached tests flush the whole server before and after the run. To protect data they do not own, they first count the live items on `127.0.0.1:11211` and refuse to run if there are any, unless `MEMCACHED_TEST_FLUSH=1` is set. On an empty server (a fresh `memcached` container) the variable is not needed. If the server holds data, the tests need `MEMCACHED_TEST_FLUSH=1` to run, and it will be wiped. Run them only against the compose container.
+
+Redis and Valkey run against miniredis, and Memcached against an in-process fake server, so the unit tests need no Docker. `-coverpkg=./...` counts the shared `cachetest` package, which the backends exercise.
+
+`go.mod` is vendored locally (`vendor/` is not committed). Run `go mod vendor` after changing dependencies.
+
+### Docker compose services
+
+`docker-compose.yaml` starts a real server for each backend that needs one. `docker compose up -d` starts all of them; the unit tests above do not need any.
+
+| Service | Image | Host port → container port | Authentication | Settings for this module |
+|---|---|---|---|---|
+| `redis` | `redis:latest` | `6381` → `6379` | `--requirepass user` | the integration tests connect to `127.0.0.1:6381` as user `default` with password `user` |
+| `valkey` | `valkey/valkey:latest` | `6380` → `6379` | `--requirepass user` | `VALKEY_ADDR=127.0.0.1:6380 VALKEY_PASSWORD=user`, or the DSN `valkey://:user@127.0.0.1:6380/0` |
+| `memcached` | `memcached:latest` | `11211` → `11211` | none | `MEMCACHED_ADDRS=127.0.0.1:11211`, or the DSN `memcached://127.0.0.1:11211` |
+| `redis-ui` | `redis/redisinsight:latest` | `5540` → `5540` | n/a | RedisInsight web UI. It reaches `redis` with `RI_REDIS_HOST=redis`, `RI_REDIS_PORT=6379`, `RI_REDIS_USERNAME=default` and `RI_REDIS_PASSWORD=user` |
+
+- **Why `redis` is on host port 6381.** Host port 6379 is held by Colima's SSH forwarder for another running container, so the `redis` service is published on host port 6381 and container port 6379. Inside the compose network `redis` is still on 6379, which is why `redis-ui` uses `RI_REDIS_PORT=6379`. The Redis integration test uses `127.0.0.1:6381` for this reason.
+- **Why `valkey` is on host port 6380.** The container listens on 6379, and the host port is 6380, next to `redis` on 6381.
+- **`memcached`** has no authentication. 11211 is the default the memcached backend uses.
+- **`inmemory`** runs inside the Go process, so it has no container.
+
+### Benchmarks
+
+[Benchmark.md](Benchmark.md) reports a five-round comparison of the backends: method, environment, one table per operation, and a summary. To run one round against the compose services:
+
+```
+docker compose up -d redis valkey memcached
+go test -tags integration -p 1 -run '^$' -bench . -benchmem -count=1 ./...   # one round; repeat for more rounds
+```
+
+The memcached benchmarks flush the whole server, with the same guard as the memcached tests above.
