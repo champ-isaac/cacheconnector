@@ -2,19 +2,28 @@ package inmemory
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type entry struct {
+	key     string
 	value   string
 	expires time.Time
+	size    int64
+	last    atomic.Uint64
+	freq    atomic.Uint32
+	pos     int
+	vpos    int
 }
 
 type Client struct {
 	mu       sync.RWMutex
-	data     map[string]entry
+	data     map[string]*entry
 	now      func() time.Time
 	interval time.Duration
+	lim      *limiter
+	tick     atomic.Uint64
 
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -37,7 +46,7 @@ func WithCleanupInterval(d time.Duration) Option {
 
 func New(opts ...Option) *Client {
 	c := &Client{
-		data:     make(map[string]entry),
+		data:     make(map[string]*entry),
 		now:      time.Now,
 		interval: time.Minute,
 		stop:     make(chan struct{}),
@@ -46,32 +55,61 @@ func New(opts ...Option) *Client {
 	for _, opt := range opts {
 		opt(c)
 	}
+	if c.lim != nil && c.lim.max <= 0 {
+		c.lim = nil
+	}
 	go c.janitor()
 	return c
 }
 
 func (c *Client) Get(key string) (string, bool) {
 	c.mu.RLock()
+	defer c.mu.RUnlock()
 	e, ok := c.data[key]
-	c.mu.RUnlock()
 	if !ok || e.expired(c.now()) {
 		return "", false
+	}
+	if c.lim != nil {
+		c.touch(e)
 	}
 	return e.value, true
 }
 
+// Set stores value under key, as TrySet does, and discards its error. With
+// WithMaxMemory a write that does not fit is dropped and the old value stays.
+// Use TrySet to see that error.
 func (c *Client) Set(key, value string, ttl time.Duration) {
-	e := entry{value: value}
+	_ = c.TrySet(key, value, ttl)
+}
+
+// TrySet stores value under key. A ttl of zero or less never expires. With
+// WithMaxMemory it first evicts keys by the eviction policy until the entry
+// fits, and returns an error that wraps cache.ErrOutOfMemory when it cannot.
+// The old value of key then stays in place.
+func (c *Client) TrySet(key, value string, ttl time.Duration) error {
+	var expires time.Time
 	if ttl > 0 {
-		e.expires = c.now().Add(ttl)
+		expires = c.now().Add(ttl)
 	}
 	c.mu.Lock()
-	c.data[key] = e
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if c.lim != nil {
+		return c.setLimited(key, value, expires)
+	}
+	e, ok := c.data[key]
+	if !ok {
+		e = &entry{key: key}
+		c.data[key] = e
+	}
+	e.value, e.expires = value, expires
+	return nil
 }
 
 func (c *Client) Delete(key string) {
 	c.mu.Lock()
+	if c.lim != nil {
+		c.lim.unlink(c.data[key])
+	}
 	delete(c.data, key)
 	c.mu.Unlock()
 }
@@ -82,7 +120,7 @@ func (c *Client) Close() error {
 	return nil
 }
 
-func (e entry) expired(now time.Time) bool {
+func (e *entry) expired(now time.Time) bool {
 	return !e.expires.IsZero() && !now.Before(e.expires)
 }
 
@@ -107,6 +145,9 @@ func (c *Client) sweep() {
 	for k, e := range c.data {
 		if e.expired(now) {
 			delete(c.data, k)
+			if c.lim != nil {
+				c.lim.unlink(e)
+			}
 		}
 	}
 }

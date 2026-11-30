@@ -2,9 +2,12 @@ package valkey
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -39,4 +42,28 @@ func TestFromEnvUsesValkeyVariables(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoError(t, c.Ping(ctx))
 	require.NoError(t, c.Close())
+}
+
+func TestDSNLimitsAreApplied(t *testing.T) {
+	ctx := context.Background()
+	mr := miniredis.RunT(t)
+	var mu sync.Mutex
+	var config []string
+	mr.Server().SetPreHook(func(p *server.Peer, cmd string, args ...string) bool {
+		if cmd != "CONFIG" {
+			return false
+		}
+		mu.Lock()
+		config = append(config, strings.ToLower(strings.Join(args, " ")))
+		mu.Unlock()
+		p.WriteOK()
+		return true
+	})
+
+	c, err := cache.Open(ctx, "valkey://"+mr.Addr()+"?max_memory=1mb&eviction_policy=allkeys-lru")
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"set maxmemory-policy allkeys-lru", "set maxmemory 1048576"}, config)
 }

@@ -36,11 +36,21 @@ func Factory(envPrefix string, tls bool) cache.Factory {
 }
 
 func OptionsFromURL(u *url.URL, envPrefix string, tls bool) ([]Option, error) {
+	q := u.Query()
+	l, err := cache.LimitsFromQuery(q)
+	if err != nil {
+		return nil, err
+	}
+	limits := []Option{WithMaxMemory(l.MaxMemory), WithEvictionPolicy(l.Policy)}
 	if u.Host == "" {
 		if tls {
 			return nil, errors.New("redis: a TLS DSN needs a host")
 		}
-		return OptionsFromEnvPrefix(envPrefix)
+		opts, err := OptionsFromEnvPrefix(envPrefix)
+		if err != nil {
+			return nil, err
+		}
+		return append(opts, limits...), nil
 	}
 	opts := []Option{WithAddr(u.Host)}
 	if u.User != nil {
@@ -59,14 +69,13 @@ func OptionsFromURL(u *url.URL, envPrefix string, tls bool) ([]Option, error) {
 		opts = append(opts, WithDB(n))
 	}
 	if tls {
-		q := u.Query()
 		serverName := q.Get("servername")
 		if serverName == "" {
 			serverName = u.Hostname()
 		}
 		opts = append(opts, WithEnableTLS(true), WithCACertPath(q.Get("ca_cert")), WithServerName(serverName))
 	}
-	return opts, nil
+	return append(opts, limits...), nil
 }
 
 type adapter struct{ client *Client }
@@ -83,7 +92,11 @@ func (a adapter) Set(ctx context.Context, key string, value []byte, ttl time.Dur
 	if ttl < 0 {
 		ttl = 0
 	}
-	return a.client.raw.Set(ctx, key, value, ttl).Err()
+	err := a.client.raw.Set(ctx, key, value, ttl).Err()
+	if goredis.IsOOMError(err) {
+		return fmt.Errorf("%w: %w", cache.ErrOutOfMemory, err)
+	}
+	return err
 }
 
 func (a adapter) Delete(ctx context.Context, key string) error {
