@@ -8,8 +8,8 @@ Module path: `github.com/champ-isaac/cacheconnector`. Needs Go 1.26.
 
 | Package | What it does |
 |---|---|
-| `cache` (root) | The `Cache` interface (`Get`, `Set`, `Delete`, `Ping`, `Close`), `ErrNotFound`, and the registry: `FromFile(ctx, path)`, `ReadConfig(path)`, `FromConfig(ctx, Config)`, `Config.DriverName()`, `Open(ctx, dsn)`, `FromEnv(ctx)`, `Register`, `Backends` |
-| `inmemory` | Process-local map with TTL, swept in the background. Scheme `inmemory` |
+| `cache` (root) | The `Cache` interface (`Get`, `Set`, `Delete`, `Ping`, `Close`), `ErrNotFound`, and the registry: `FromFile(ctx, path)`, `ReadConfig(path)`, `FromConfig(ctx, Config)`, `Config.DriverName()`, `Open(ctx, dsn)`, `FromEnv(ctx)`, `Register`, `Backends`, and the memory limit types `Limits`, `EvictionPolicy`, `ErrOutOfMemory` |
+| `inmemory` | Process-local map with TTL, swept in the background, with an optional memory limit and the eight eviction policies. Scheme `inmemory` |
 | `redis` | Scheme `redis` / `rediss` (TLS). Also `redis.Client` with options, `FromEnv` and `OptionsFromEnv` |
 | `valkey` | Scheme `valkey` / `valkeys` (TLS). Valkey speaks the Redis protocol, so it reuses the Redis client |
 | `memcached` | Scheme `memcached`, on gomemcache |
@@ -33,9 +33,11 @@ The usual way to use the module. Compile with `all`, name the driver in a YAML f
 # cache.yaml
 driver: redis                          # inmemory | redis | valkey | memcached
 url: "redis://:secret@10.0.0.5:6379/0"  # optional DSN. Its scheme must agree with driver
+max_memory: 256mb                      # optional memory limit. 0 or unset means no limit
+eviction_policy: allkeys-lru           # optional, with a limit. Default noeviction. See Memory limits and eviction
 ```
 
-Set `driver`, `url`, or both. A file that sets neither is an error.
+Set `driver`, `url`, or both. A file that sets neither is an error. `max_memory` and `eviction_policy` are optional and are explained in [Memory limits and eviction](#memory-limits-and-eviction).
 
 ```go
 c, err := cache.FromFile(ctx, "cache.yaml")
@@ -59,7 +61,7 @@ To use another driver, change `driver:` and restart the process. Nothing is reco
 - **YAML errors name the file and the stage, never the parser's message**, because that message can quote text from the file, such as a password. The two forms are `cache: parse config <path>: YAML syntax error` (the file is not valid YAML) and:
 
   ```
-  cache: parse config <path>: invalid YAML content (expected one mapping with only the keys "driver" and "url", each set once, and text values)
+  cache: parse config <path>: invalid YAML content (expected one mapping with only the keys "driver", "url", "max_memory" and "eviction_policy", each set once, and text values)
   ```
 
   The second form is valid YAML that this config does not accept. One message covers every such case: an unknown key (such as `drivr:`), a duplicate key (`driver:` twice), a document that is not a mapping (a plain scalar such as `inmemory`, or a list), and a value that is not text (such as `driver: [redis]`). To find the problem, check the file yourself; the error gives no line number.
@@ -103,8 +105,8 @@ Values are `[]byte`. A returned slice is yours to modify. Every backend passes t
 
 | Backend | DSN |
 |---|---|
-| in-memory | `inmemory:` or `inmemory:?cleanup_interval=30s` |
-| Redis | `redis://[user]:[password]@host:6379/<db>` |
+| in-memory | `inmemory:` or `inmemory:?cleanup_interval=30s` or `inmemory:?max_memory=64mb&eviction_policy=allkeys-lru` |
+| Redis | `redis://[user]:[password]@host:6379/<db>`, optionally with `?max_memory=256mb&eviction_policy=allkeys-lru` (applied to the server, see Memory limits and eviction) |
 | Redis with TLS | `rediss://host:6379?ca_cert=/path/ca.pem&servername=redis.internal` (`servername` defaults to the host) |
 | Valkey | `valkey://...` and `valkeys://...`, same format as Redis |
 | Memcached | `memcached://host:11211?server=host2:11211&timeout=200ms&max_idle_conns=8` |
@@ -121,6 +123,8 @@ An error from `Open` never contains the DSN, because it can hold a password.
 | `CACHE_BACKEND` | `inmemory`, `redis`, `valkey` or `memcached` | `inmemory` |
 | `REDIS_ADDR`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DB` | Redis settings (`VALKEY_*` for Valkey) | `127.0.0.1:6379`, empty, empty, `0` |
 | `MEMCACHED_ADDRS` | comma separated `host:port` list | `127.0.0.1:11211` |
+| `CACHE_MAX_MEMORY` | memory limit, for example `64mb`; same meaning as `max_memory` in the config file | none |
+| `CACHE_EVICTION_POLICY` | one of the eight policies; same meaning as `eviction_policy` | `noeviction` once a limit is set |
 
 Values are trimmed. A bad `REDIS_DB` is reported by name, and an empty password means no authentication. Pool size, timeouts and TLS are not read from the environment: use a DSN, or the options `redis.WithPoolSize`, `WithReadTimeout`, `WithWriteTimeout`, `WithEnableTLS`, `WithCACertPath` and `WithServerName`.
 
@@ -128,7 +132,8 @@ Values are trimmed. A bad `REDIS_DB` is reported by name, and an empty password 
 
 - **Memcached** counts TTL in whole seconds, so a ttl is rounded up (an entry can still live up to one second shorter than asked). Memcached stores the expiry as a 32-bit Unix time, so a ttl that would end after 19 January 2038 (Unix time 2147483647, 03:14:07 UTC) is clamped to that moment. Keys are at most 250 bytes with no spaces or control characters (`memcache.ErrMalformedKey`), and the empty key is rejected too: the server refuses it, and `Get`, `Set` and `Delete` return an error that is neither `cache.ErrNotFound` nor `memcache.ErrMalformedKey`. Valkey, Redis and in-memory accept the empty key like any other. The client has no context support: `ctx` is checked before each call, so a deadline that passes during a call does not cut it short, and `timeout` bounds a call.
 - **Valkey and Redis** honour a call's context deadline. A call stuck on a slow or silent server returns an error that wraps `context.DeadlineExceeded` when the deadline passes, instead of waiting for the client's read timeout. Memcached does not do this (see above).
-- **In-memory** is per process. It is for tests, local development and single-instance use, not for sharing between replicas.
+- **In-memory** is per process. It is for tests, local development and single-instance use, not for sharing between replicas. It is the one backend where this module enforces the memory limit and the eviction policy itself.
+- **Memory limits** work differently on each backend: in-memory enforces them, Redis and Valkey have them applied to the server with `CONFIG SET`, and Memcached refuses them. See Memory limits and eviction.
 - Anything beyond the five methods, such as Redis hashes, pipelines and transactions, is on `redis.Client`, below.
 
 ### Adding a backend
@@ -164,6 +169,47 @@ err = rdb.Do(ctx, "WAITAOF", 1, 0, 100).Err()
 ```
 
 Hashes, sets, pipelines and scan helpers are on `redis.Client` too. `Client.Pipe()` is one shared pipeliner and is not safe for concurrent use. Use `Raw().Pipeline()` per caller instead.
+
+## Memory limits and eviction
+
+A cache that only grows is a memory leak with a nice name. Two optional settings bound it. Both can be set in the config file, in the DSN (`?max_memory=...&eviction_policy=...`), or in the environment (`CACHE_MAX_MEMORY`, `CACHE_EVICTION_POLICY`).
+
+```yaml
+driver: inmemory
+max_memory: 64mb              # bytes, or a whole number with b, kb, mb or gb (powers of 1024). 0 or unset: no limit
+eviction_policy: allkeys-lru  # one of the eight policies below. Default once a limit is set: noeviction
+```
+
+- Set a value in one place only. A value in both the config and the `url` is an error, so the winner is never a guess.
+- A bad size or an unknown policy name fails at start-up, before any backend is opened, and the error lists the valid names.
+- With no `max_memory` there is no limit, and the policy has no effect (as in Redis). Behaviour, speed and allocations are then unchanged from before these settings existed.
+
+| Policy | Behaviour when the limit is reached | Typical use |
+|---|---|---|
+| `noeviction` | Rejects the write. Reads and deletes still work | Persistent data |
+| `allkeys-lru` | Evicts the least recently used key, from all keys | General-purpose cache |
+| `allkeys-lfu` | Evicts the least frequently used key, from all keys | Frequently accessed data |
+| `allkeys-random` | Evicts any key at random | Access pattern does not matter |
+| `volatile-lru` | Evicts the least recently used key **that has a TTL** | Mixed persistent and cached data |
+| `volatile-lfu` | Evicts the least frequently used key that has a TTL | Mixed workloads with hot cached keys |
+| `volatile-random` | Evicts a random key that has a TTL | Simple TTL-based caching |
+| `volatile-ttl` | Evicts the key with the shortest remaining TTL | Expiration-priority workloads |
+
+A write the cache cannot make room for returns an error that satisfies `errors.Is(err, cache.ErrOutOfMemory)`. The old value of the key, if there was one, is kept.
+
+### Volatile policies and keys without a TTL
+
+A `volatile-*` policy only ever evicts a key that has a TTL. It does not look at the other keys. If a write needs room and **no key has a TTL**, the write is **rejected** with `ErrOutOfMemory`. It does **not** fall back to the matching `allkeys-*` policy, because that would evict the persistent keys the policy exists to protect, and the data loss would be silent. This is also what Redis and Valkey do. The error says that no key has a TTL, so the cause is visible.
+
+The rule is one pure function, `cache.PolicySpec.Evictable(hasTTL)`, so every backend that enforces a policy applies the same rule. If you want a full cache to always accept writes, use an `allkeys-*` policy, or give every key a TTL.
+
+### What each backend does with these settings
+
+| Backend | Limit and policy |
+|---|---|
+| `inmemory` | Enforced by this module. The size counted for an entry is `len(key) + len(value) + 64` bytes, which is an estimate of what the cache holds and not the process's resident memory. The victim is chosen from a sample of up to 5 keys, as Redis does, so `lru`, `lfu` and `ttl` are approximate when more than 5 keys qualify. An expired key in the sample is always evicted first. `lfu` counts accesses and does not age them. An entry larger than the whole limit is rejected without evicting anything. Expired keys that the background sweep has not removed yet still count against the limit, so under `noeviction` (which never evicts) a full cache can reject writes until the next sweep, and `cleanup_interval` bounds that wait |
+| `redis`, `valkey` | The server owns memory and eviction. When `max_memory` is set, the client sends `CONFIG SET maxmemory` and `CONFIG SET maxmemory-policy` once, at connect time. This changes the **server**, for every client of it, until it restarts. It needs permission to run `CONFIG`, so managed services often refuse, and then opening the cache fails with an error that says the limit could not be applied. With no `max_memory`, nothing is sent. The policy is sent first and the limit second, so a refusal stops at the first command and the limit stays as it was; if the policy is accepted and only the limit is refused, the server keeps the new policy with its old limit and nothing is rolled back. The server's `OOM command not allowed` reply is returned as `cache.ErrOutOfMemory` |
+| `memcached` | Not available from the client. Memory and eviction are server start-up options (`-m`, and `-M` to refuse writes when full). Setting `max_memory` or `eviction_policy` is an error, not a silent no-op |
 
 ## Tests
 
@@ -221,10 +267,11 @@ flowchart TB
     subgraph core["cache (root package, no backend imports)"]
         iface["Cache interface<br/>Get / Set / Delete / Ping / Close"]
         reg["Registry<br/>FromFile / FromConfig / Open / FromEnv<br/>Register / Backends"]
+        lim["Limits<br/>max_memory + eviction_policy<br/>PolicySpec = Scope x Rank<br/>Evictable(hasTTL)"]
     end
 
     subgraph backends["Backends: each registers its DSN scheme in init()"]
-        mem["inmemory<br/>inmemory:"]
+        mem["inmemory<br/>inmemory:<br/>bounded store, sampled eviction"]
         redis["redis<br/>redis:// and rediss://<br/>also redis.Client (go-redis)"]
         valkey["valkey<br/>valkey:// and valkeys://"]
         mc["memcached<br/>memcached://"]
@@ -246,11 +293,23 @@ flowchart TB
     all --> backends
     backends -->|"Register(scheme, factory)"| reg
     backends -->|"implement"| iface
+    reg -->|"validates, then passes max_memory and eviction_policy as DSN query"| backends
+    backends -->|"read with LimitsFromQuery"| lim
     valkey -->|"reuses client"| redis
     ct -.->|"run by each backend's tests"| backends
 
-    mem --> heap
-    redis --> rs
+    mem -->|"enforces the limit"| heap
+    redis -->|"CONFIG SET maxmemory, maxmemory-policy"| rs
     valkey --> vs
-    mc --> ms
+    mc -.->|"refuses: server start-up options"| ms
 ```
+
+### Memory limits and eviction: design
+
+One typed model sits in the root package (`limits.go`). Each of the eight policies is a row of a table, a `PolicySpec` with a **scope** (all keys, or only keys with a TTL) and a **rank** (none, least recently used, least frequently used, random, shortest TTL). There is no `switch` over policy names anywhere. The one rule that decides whether a key may be evicted is `PolicySpec.Evictable(hasTTL)`: a volatile scope only admits a key that has a TTL, and there is no fallback to the all-keys scope.
+
+The settings cross two boundaries, and each is checked once. At the config boundary (`ReadConfig`, `FromConfig`, `FromEnv`) the text is parsed into typed `Limits`, a bad value fails before any backend is opened, and the values are merged into the DSN query, so the config file, the DSN and the environment all reach a backend the same way. At the backend boundary each factory reads `Limits` with `LimitsFromQuery` and acts on it. The root package never imports a backend.
+
+The in-memory backend keeps its map and adds, only when a limit is set, two index slices (every entry, and the entries that have a TTL), a running byte count, and a per-entry access tick and counter. A write that does not fit evicts under the same write lock that already guards the map. `Get` still takes only the read lock: it updates the tick and counter with atomics. With no limit none of this exists, which keeps the unlimited path as it was.
+
+

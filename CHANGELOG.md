@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - A project skill, `formal-verify-ttl` (`.claude/skills/formal-verify-ttl`), checks the TTL promise on the real code. It tries every case in a stated bound for `memcached` expiry and for the `inmemory` client. It also checks that `inmemory.WithCleanupInterval` never leaves the interval at zero or less (the guard from [#19](https://github.com/champ-isaac/cacheconnector/pull/19)), and that the background janitor sweeps and stops on `Close`. Added in [#18](https://github.com/champ-isaac/cacheconnector/pull/18), synced with `develop` in [#22](https://github.com/champ-isaac/cacheconnector/pull/22), and extended to the cleanup interval in [#23](https://github.com/champ-isaac/cacheconnector/pull/23). Run it with `.claude/skills/formal-verify-ttl/scripts/verify.sh check`. It is repo tooling, so no change is needed in calling code.
+- Memory limits and eviction policies. `cache.Config` gains `max_memory` and `eviction_policy`, also readable from the DSN (`?max_memory=64mb&eviction_policy=allkeys-lru`) and from `CACHE_MAX_MEMORY` and `CACHE_EVICTION_POLICY`. The eight Redis policies are supported: `noeviction`, `allkeys-lru`, `allkeys-lfu`, `allkeys-random`, `volatile-lru`, `volatile-lfu`, `volatile-random` and `volatile-ttl`. With no `max_memory` nothing changes. With a limit and no policy the policy is `noeviction`. A write that cannot fit returns an error that satisfies `errors.Is(err, cache.ErrOutOfMemory)`.
+  - A `volatile-*` policy only evicts keys that have a TTL. If no key has one, the write is rejected with `cache.ErrOutOfMemory`. It does not fall back to the matching `allkeys-*` policy.
+  - `inmemory` enforces the limit itself (`inmemory.WithMaxMemory`, `inmemory.WithEvictionPolicy`, `Client.TrySet`). `Client.Set` keeps its signature and drops the error.
+  - `redis` and `valkey` apply the limit to the server with `CONFIG SET` at connect time, which is server wide and lasts until the server restarts. `redis.WithMaxMemory` and `redis.WithEvictionPolicy` are the options for code that does not use a DSN. The server's `OOM command not allowed` reply is returned as `cache.ErrOutOfMemory`.
+  - `memcached` returns an error when `max_memory` or `eviction_policy` is set, because it can only change them with the `-m` and `-M` start-up flags.
+  - The YAML error for an unknown key now lists `max_memory` and `eviction_policy` as accepted keys.
 
 ### Changed
 

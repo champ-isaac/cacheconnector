@@ -11,6 +11,8 @@ Numbers are in **ns/op** (nanoseconds per operation; 1,000,000 ns = 1 ms), **B/o
 - **Memcached differs in allocations per call.** Its median B/op and allocs/op are lower than both Redis's and Valkey's on all ten operations. For example, `GetMiss` is 1 allocation and 32 B on Memcached against 26 allocations and 448 B on Redis and Valkey, and `Set/64B` is 4 allocations and 115 B against 9 and 288 B. Redis and Valkey have the same allocs/op on every operation. For the sequential operations these counts are far steadier between rounds than the timings (see Results).
 - **Treat the absolute network timings with care.** The network `Ping` medians are 1.8–2.3 ms, against a raw p50 of 1.5–1.9 ms through the same port forwarder with no Go client, and the VM process used more CPU at the start of the first two rounds than of the later ones (see Conditions).
 
+- **Memory limits and eviction (added 2026-11-29, in-memory only).** With no limit set the in-memory backend is as fast as before: nine of ten cases show no significant change and allocations are identical, and `SetParallel` is 20% faster. With a limit, a write that evicts costs about 270–290 ns at 64 B values and 1,024 entries, and the policies differ by under 10% in speed but by up to 5.6 points in hit rate. See [Memory limits and eviction](#memory-limits-and-eviction). The network series above were not re-run.
+
 ## Environment
 
 | Item | Value |
@@ -213,9 +215,84 @@ For the sequential operations, B/op varied by at most 15 B across the rounds and
 
 **Memcached with 2 against 16 idle connections.** On every operation the two series' ranges overlap, so the run shows no latency difference between them. In the parallel `Set` case the larger pool allocated fewer bytes per call (172 B, against 435 B for the default) and one fewer allocation (5 against 6). This report did not look into why.
 
+## Memory limits and eviction
+
+Added 2026-11-29. This section covers only the in-memory backend. The tables above come from a different machine on 2026-11-23, so none of this section's numbers should be compared with them.
+
+### Environment and method
+
+| Item | Value |
+|---|---|
+| Machine | Apple M5 Max, 18 cores, 64 GiB RAM, macOS 27.2.1 |
+| Go | go1.26.0 `darwin/amd64`, GOMAXPROCS 18. The toolchain is x86_64 on an arm64 Mac, so the test binaries ran translated by Rosetta (the benchmark header prints `cpu: VirtualApple @ 2.50GHz`). Absolute times are for that setup |
+| Code compared | `develop` at `7337e48` (before) and the branch at `537a56a` (after). Both test binaries were built with `go test -c ./inmemory` |
+| Load | `uptime` one-minute load average before the batches: 2.5, 4.2, 6.1 (A/B runs) and 4.8 (eviction runs), on a shared machine with other sessions running. The machine was not quiet |
+
+- **Unlimited path, before and after.** The existing `BenchmarkCache` suite (the ten cases above) ran 6 times on each build, `-benchtime=300ms`, interleaved in the order A B B A A B B A A B B A, so drift in machine load falls on both sides. Medians and the p-values come from `benchstat` (Mann-Whitney U, n=6 per side).
+- **Eviction.** A new `BenchmarkEvict` (`inmemory/evict_bench_test.go`) runs every policy with a limit of 1,024 entries of 64 B values (key space of 4,096, four times the capacity), 5 rounds, `-benchtime=300ms`. `Set` stores keys in a repeating sequence, so almost every write must make room. `Mixed` is 90% `Get` and 10% `Set` over a Zipf distribution (s=1.1) of the same 4,096 keys, with a fixed seed, and reports `hit%` (the share of reads that found the key) and `err%` (the share of writes rejected with `ErrOutOfMemory`). Each volatile policy runs twice: every key written with a one hour TTL, and no key written with a TTL (`SetNoTTL`, `MixedNoTTL`). Every read is checked against the value that was stored, and the cache's byte count and indexes are checked after each run.
+
+### The unlimited path did not get slower
+
+| Case | develop ns/op (median) | branch ns/op (median) | Change |
+|---|---|---|---|
+| Ping | 2.34 | 2.85 | none significant (p=0.59). Noise is ±38% and ±297% at this size |
+| GetMiss | 11.41 | 11.26 | none significant (p=0.70) |
+| GetHit/64B | 82.52 | 81.36 | none significant (p=0.78) |
+| GetHit/1KiB | 192.4 | 190.5 | none significant (p=0.39) |
+| GetHit/64KiB | 3,498 | 3,501 | none significant (p=0.94) |
+| Set/64B | 72.98 | 73.59 | none significant (p=0.70) |
+| Set/1KiB | 185.3 | 185.9 | none significant (p=0.59) |
+| Set/64KiB | 3,245 | 3,247 | none significant (p=0.62) |
+| GetHitParallel/1KiB | 217.6 | 216.9 | none significant (p=0.94) |
+| SetParallel/1KiB | 486.3 | 388.8 | 20.0% faster (p=0.002) |
+
+B/op and allocs/op are identical on all ten cases in every run (0 allocations for `Ping` and `GetMiss`, 1 for the others).
+
+`SetParallel` rewrites keys that are already stored. In a CPU profile of both builds, about 85–90% of the samples are goroutines sleeping and waking on the write lock, so this case measures lock contention. A shorter time inside the lock is consistent with the 20% gain: an overwrite is now a lookup and two field writes, where it was a full map assignment. I did not isolate that cause. The result is not a regression either way.
+
+### Cost of each policy with a limit
+
+Writes that evict, every key with a TTL (median of 5 rounds, min–max in brackets):
+
+| Policy | `Set` ns/op | `Mixed` ns/op | `Mixed` hit% |
+|---|---|---|---|
+| allkeys-lfu | 289 (281–305) | 62.8 (62.4–64.3) | 87.8 |
+| allkeys-lru | 283 (278–301) | 62.2 (61.8–63.4) | 86.7 |
+| allkeys-random | 268 (264–270) | 61.9 (61.4–63.5) | 82.2 |
+| volatile-lfu | 286 (281–287) | 62.8 (62.2–63.9) | 87.8 |
+| volatile-lru | 284 (279–288) | 62.6 (61.8–65.2) | 86.7 |
+| volatile-random | 268 (262–274) | 61.8 (61.4–63.9) | 82.2 |
+| volatile-ttl | 285 (283–288) | 62.1 (61.9–62.8) | 85.0 |
+
+No write was rejected in any of these (`err%` 0). The `volatile-*` rows match their `allkeys-*` twins in hit rate exactly and in speed within the noise, as they should when every key has a TTL: keeping the second index of TTL keys costs nothing measurable.
+
+Writes that are rejected (`noeviction`, and each `volatile-*` policy when no key has a TTL):
+
+| Policy and variant | `Set` ns/op | `Set` err% | `Mixed` ns/op | `Mixed` hit% | `Mixed` err% |
+|---|---|---|---|---|---|
+| noeviction | 204 (203–207) | 75.0 | 54.7 (53.9–56.1) | 45.9 | 54.0 |
+| volatile-lfu, no TTL | 174 (173–175) | 75.0 | 50.8 (50.5–52.2) | 45.9 | 54.0 |
+| volatile-lru, no TTL | 174 (174–177) | 75.0 | 51.2 (50.9–52.7) | 45.9 | 54.0 |
+| volatile-random, no TTL | 174 (172–176) | 75.0 | 50.7 (50.3–52.6) | 45.9 | 54.0 |
+| volatile-ttl, no TTL | 172 (171–174) | 75.0 | 50.7 (50.2–51.9) | 45.9 | 54.0 |
+
+### Reading these numbers
+
+- **The volatile rule shows up as rejections.** With no TTL on any key, every `volatile-*` policy behaves exactly like `noeviction`: the same 75.0% of `Set` writes and 54.0% of `Mixed` writes are rejected, and the same 45.9% of reads hit. It does not fall back to an `allkeys-*` policy, which would have given the 82–88% hit rates above. Three of four `Set` writes fail because the cache holds 1,024 of 4,096 keys, so only one write in four is for a key that is already stored.
+- **A rejected write is faster than an evicting one but not free.** It does no store, yet it takes 170–200 ns, against 73 ns for an overwrite with no limit, because it builds the error message (2–3 allocations). Callers that retry in a loop pay that each time.
+- **An evicting write costs about 200 ns more than an overwrite.** It samples up to five keys, removes the winner, and stores a new entry (one allocation of about 96 B). That is an inference from comparing this table with `Set/64B` above, not a separate measurement.
+- **The policies differ little in speed and more in hit rate.** `random` is 5–7% faster than `lru` and `lfu` because it compares nothing, and it pays with a hit rate 4.5 to 5.6 points lower. These hit rates come from one Zipf shape, one key-space-to-capacity ratio (4 to 1) and one seed. They show that the policies behave as designed. They do not show which one suits another workload.
+- **`lru`, `lfu` and `volatile-ttl` are approximate.** They choose from a sample of five keys, as Redis does, so they can evict a key that is not the exact least recently used, least frequently used, or soonest to expire.
+
+### Not measured
+
+- **The network backends were not re-run.** Redis and Valkey send two `CONFIG SET` commands once, at connect time, and nothing per operation. The one change on their per-call path is a check on the `Set` error for an out-of-memory reply, which is a nil check when there is no error. That is read from the code, not measured. Memcached refuses the settings and its path is unchanged. Re-running them needs the compose servers and the 2026-11-23 conditions for a fair comparison.
+- **No benchmark runs eviction on a real Redis or Valkey,** because the server owns eviction there and this module only sets the policy.
+- **Concurrent eviction throughput.** `BenchmarkEvict` is single-threaded. Concurrency with a limit is covered by tests under `-race`, not by a benchmark.
+
 ## Limitations
 
-- **Five rounds only.** The ranges come from five values per series, and a different set of five could give different medians.
+- **Five rounds only.** The ranges come from five values per series, and a different set of five could give different medians. The memory limit section uses six runs per side for the before and after comparison and five rounds for the eviction cases.
 - **The network path dominates the network timings.** Every call goes through an `ssh` port forwarder. The raw floor through it had a p50 of 1.5–1.9 ms and a minimum of 1.0–1.4 ms, and a real network would be different. The results do not show the speed of the servers themselves.
 - **The machine was not quiet.** The load average was 4.4–6.5 at the start of each round, and the Virtualization.framework VM process was the busiest process at the start of every round. The servers share a 2-CPU VM with six other containers that were running before the run.
 - **Mean time per operation only.** Go benchmarks report an average, not p50, p99 or p99.9, and tail latency matters for a cache. None was measured.
@@ -226,6 +303,10 @@ For the sequential operations, B/op varied by at most 15 B across the rounds and
 ## Reproducing
 
 ```sh
+# memory limits and eviction (in-memory only, no server needed)
+go test -run '^$' -bench 'BenchmarkCache|BenchmarkEvict' -benchmem -count=5 ./inmemory
+
+# network backends
 docker compose up -d redis valkey memcached
 go test -tags integration -p 1 -run '^$' -bench . -benchmem -count=1 ./...   # one round; repeat for more rounds
 ```
