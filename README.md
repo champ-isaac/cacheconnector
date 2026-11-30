@@ -33,8 +33,8 @@ The usual way to use the module. Compile with `all`, name the driver in a YAML f
 # cache.yaml
 driver: redis                          # inmemory | redis | valkey | memcached
 url: "redis://:secret@10.0.0.5:6379/0"  # optional DSN. Its scheme must agree with driver
-max_memory: 256mb                      # optional memory limit. 0 or unset means no limit
-eviction_policy: allkeys-lru           # optional, with a limit. Default noeviction. See Memory limits and eviction
+max_memory: 256mb                      # optional memory limit. 0 means no limit. Unset: 256mb on inmemory
+eviction_policy: allkeys-lru           # optional. Unset: allkeys-lru with the default limit, noeviction with a max_memory you set. See Memory limits and eviction
 ```
 
 Set `driver`, `url`, or both. A file that sets neither is an error. `max_memory` and `eviction_policy` are optional and are explained in [Memory limits and eviction](#memory-limits-and-eviction).
@@ -123,8 +123,8 @@ An error from `Open` never contains the DSN, because it can hold a password.
 | `CACHE_BACKEND` | `inmemory`, `redis`, `valkey` or `memcached` | `inmemory` |
 | `REDIS_ADDR`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_DB` | Redis settings (`VALKEY_*` for Valkey) | `127.0.0.1:6379`, empty, empty, `0` |
 | `MEMCACHED_ADDRS` | comma separated `host:port` list | `127.0.0.1:11211` |
-| `CACHE_MAX_MEMORY` | memory limit, for example `64mb`; same meaning as `max_memory` in the config file | none |
-| `CACHE_EVICTION_POLICY` | one of the eight policies; same meaning as `eviction_policy` | `noeviction` once a limit is set |
+| `CACHE_MAX_MEMORY` | memory limit, for example `64mb`; same meaning as `max_memory` in the config file | `256mb` on `inmemory`, none on the other backends |
+| `CACHE_EVICTION_POLICY` | one of the eight policies; same meaning as `eviction_policy` | `allkeys-lru` with the default limit on `inmemory`, `noeviction` with a `max_memory` you set |
 
 Values are trimmed. A bad `REDIS_DB` is reported by name, and an empty password means no authentication. Pool size, timeouts and TLS are not read from the environment: use a DSN, or the options `redis.WithPoolSize`, `WithReadTimeout`, `WithWriteTimeout`, `WithEnableTLS`, `WithCACertPath` and `WithServerName`.
 
@@ -176,13 +176,13 @@ A cache that only grows is a memory leak with a nice name. Two optional settings
 
 ```yaml
 driver: inmemory
-max_memory: 64mb              # bytes, or a whole number with b, kb, mb or gb (powers of 1024). 0 or unset: no limit
-eviction_policy: allkeys-lru  # one of the eight policies below. Default once a limit is set: noeviction
+max_memory: 64mb              # bytes, or a whole number with b, kb, mb or gb (powers of 1024). 0: no limit. Unset: 256mb on inmemory
+eviction_policy: allkeys-lru  # one of the eight policies below. Unset: allkeys-lru with the default limit, noeviction with a max_memory you set
 ```
 
 - Set a value in one place only. A value in both the config and the `url` is an error, so the winner is never a guess.
 - A bad size or an unknown policy name fails at start-up, before any backend is opened, and the error lists the valid names.
-- With no `max_memory` there is no limit, and the policy has no effect (as in Redis). Behaviour, speed and allocations are then unchanged from before these settings existed.
+- With no `max_memory` the `inmemory` backend uses the default limit of 256 MB and the `allkeys-lru` policy (see below), so it is never unlimited unless you write `max_memory: 0`. For the other backends, no `max_memory` means this module sets no limit. With no limit at all, the policy has no effect (as in Redis).
 
 | Policy | Behaviour when the limit is reached | Typical use |
 |---|---|---|
@@ -199,16 +199,35 @@ A write the cache cannot make room for returns an error that satisfies `errors.I
 
 ### Volatile policies and keys without a TTL
 
-A `volatile-*` policy only ever evicts a key that has a TTL. It does not look at the other keys. If a write needs room and **no key has a TTL**, the write is **rejected** with `ErrOutOfMemory`. It does **not** fall back to the matching `allkeys-*` policy, because that would evict the persistent keys the policy exists to protect, and the data loss would be silent. This is also what Redis and Valkey do. The error says that no key has a TTL, so the cause is visible.
+A `volatile-*` policy only ever evicts a key that has a TTL. It does not look at the other keys. If a write needs room and **no key has a TTL**, the write is **rejected** with `ErrOutOfMemory`. It does **not** fall back to the matching `allkeys-*` policy, because that would evict the persistent keys the policy exists to protect, and the data loss would be silent. This is also what Redis and Valkey do. The error says that no key has a TTL, so the cause is visible. A key whose TTL has already passed does not count: it is removed before the write is rejected.
 
 The rule is one pure function, `cache.PolicySpec.Evictable(hasTTL)`, so every backend that enforces a policy applies the same rule. If you want a full cache to always accept writes, use an `allkeys-*` policy, or give every key a TTL.
+
+### The default limit
+
+`inmemory` applies a default limit when `max_memory` is not set anywhere (config file, DSN or `CACHE_MAX_MEMORY`). The default is **256 MB, which is 256 × 1024 × 1024 = 268,435,456 bytes**, the same as writing `max_memory: 256mb`. It is a limit on the size counted for entries (see the backend table), not on process memory.
+
+- A limit you set, in any of the three places, replaces the default. It can be smaller or larger. `max_memory: 0` still means no limit, so that is how a single cache opts out.
+- The policy is `allkeys-lru` unless you set `eviction_policy`. When the 256 MB is full, the least recently used key is evicted and the write is accepted, so the cache keeps working. An evicted key then reads as a miss. To refuse writes instead, set `eviction_policy: noeviction`, and a full cache returns `ErrOutOfMemory`. A policy you set is never replaced. A limit you set yourself with `max_memory` and no policy keeps `noeviction`, as before: the `allkeys-lru` default goes with the default limit only.
+- An `eviction_policy` with no `max_memory` now acts on the default limit.
+- The default applies to `inmemory` only. Redis and Valkey keep the memory limit already set on the server, because applying a default would run `CONFIG SET` on every server the program connects to. Memcached refuses `max_memory`, so a default there would break every open. `inmemory.New()` called directly in Go code stays unlimited unless you pass `inmemory.WithMaxMemory`.
+
+A program can change the default for every cache it creates after that. Call this once at start-up, before opening a cache:
+
+```go
+cache.SetDefaultMaxMemory(512 << 20) // 512 MB for caches that set no max_memory
+cache.SetDefaultMaxMemory(0)         // no default: an unset max_memory is unlimited again
+n := cache.DefaultMaxMemory()        // the current default, in bytes
+```
+
+`SetDefaultMaxMemory` panics on a negative value, as `Register` panics on a bad argument. It does not change a cache that is already open.
 
 ### What each backend does with these settings
 
 | Backend | Limit and policy |
 |---|---|
-| `inmemory` | Enforced by this module. The size counted for an entry is `len(key) + len(value) + 64` bytes, which is an estimate of what the cache holds and not the process's resident memory. The victim is chosen from a sample of up to 5 keys, as Redis does, so `lru`, `lfu` and `ttl` are approximate when more than 5 keys qualify. An expired key in the sample is always evicted first. `lfu` counts accesses and does not age them. An entry larger than the whole limit is rejected without evicting anything. Expired keys that the background sweep has not removed yet still count against the limit, so under `noeviction` (which never evicts) a full cache can reject writes until the next sweep, and `cleanup_interval` bounds that wait |
-| `redis`, `valkey` | The server owns memory and eviction. When `max_memory` is set, the client sends `CONFIG SET maxmemory` and `CONFIG SET maxmemory-policy` once, at connect time. This changes the **server**, for every client of it, until it restarts. It needs permission to run `CONFIG`, so managed services often refuse, and then opening the cache fails with an error that says the limit could not be applied. With no `max_memory`, nothing is sent. The policy is sent first and the limit second, so a refusal stops at the first command and the limit stays as it was; if the policy is accepted and only the limit is refused, the server keeps the new policy with its old limit and nothing is rolled back. The server's `OOM command not allowed` reply is returned as `cache.ErrOutOfMemory` |
+| `inmemory` | Enforced by this module, with a default limit of 256 MB and the `allkeys-lru` policy when `max_memory` is not set. The size counted for an entry is `len(key) + len(value) + 64` bytes, which is an estimate of what the cache holds and not the process's resident memory. The victim is chosen from a sample of up to 5 keys, as Redis does, so `lru`, `lfu` and `ttl` are approximate when more than 5 keys qualify. An expired key in the sample is always evicted first. `lfu` counts accesses and does not age them. An entry larger than the whole limit is rejected without evicting anything. Expired keys that the background sweep has not removed yet do not block a write. When no key can be evicted (`noeviction`, or a `volatile-*` policy with no other key to choose), the cache removes every expired key first and rejects the write only if that frees nothing |
+| `redis`, `valkey` | The server owns memory and eviction. When `max_memory` is set, the client sends `CONFIG SET maxmemory` and `CONFIG SET maxmemory-policy` once, at connect time. This changes the **server**, for every client of it, until it restarts. It needs permission to run `CONFIG`, so managed services often refuse, and then opening the cache fails with an error that says the limit could not be applied. With no `max_memory`, nothing is sent: the 256 MB default is for `inmemory` only. The policy is sent first and the limit second, so a refusal stops at the first command and the limit stays as it was; if the policy is accepted and only the limit is refused, the server keeps the new policy with its old limit and nothing is rolled back. The server's `OOM command not allowed` reply is returned as `cache.ErrOutOfMemory` |
 | `memcached` | Not available from the client. Memory and eviction are server start-up options (`-m`, and `-M` to refuse writes when full). Setting `max_memory` or `eviction_policy` is an error, not a silent no-op |
 
 ## Tests
@@ -310,6 +329,6 @@ One typed model sits in the root package (`limits.go`). Each of the eight polici
 
 The settings cross two boundaries, and each is checked once. At the config boundary (`ReadConfig`, `FromConfig`, `FromEnv`) the text is parsed into typed `Limits`, a bad value fails before any backend is opened, and the values are merged into the DSN query, so the config file, the DSN and the environment all reach a backend the same way. At the backend boundary each factory reads `Limits` with `LimitsFromQuery` and acts on it. The root package never imports a backend.
 
-The in-memory backend keeps its map and adds, only when a limit is set, two index slices (every entry, and the entries that have a TTL), a running byte count, and a per-entry access tick and counter. A write that does not fit evicts under the same write lock that already guards the map. `Get` still takes only the read lock: it updates the tick and counter with atomics. With no limit none of this exists, which keeps the unlimited path as it was.
+The in-memory backend keeps its map and adds, only when a limit is set, two index slices (every entry, and the entries that have a TTL), a running byte count, and a per-entry access tick and counter. A write that does not fit evicts under the same write lock that already guards the map. `Get` still takes only the read lock: it updates the tick and counter with atomics. With `max_memory: 0` none of this exists, which keeps the unlimited path as it was. Without that setting, the default limit makes it exist.
 
 
