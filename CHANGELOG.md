@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `redis` and `valkey` apply the limit to the server with `CONFIG SET` at connect time, which is server wide and lasts until the server restarts. `redis.WithMaxMemory` and `redis.WithEvictionPolicy` are the options for code that does not use a DSN. The server's `OOM command not allowed` reply is returned as `cache.ErrOutOfMemory`.
   - `memcached` returns an error when `max_memory` or `eviction_policy` is set, because it can only change them with the `-m` and `-M` start-up flags.
   - The YAML error for an unknown key now lists `max_memory` and `eviction_policy` as accepted keys.
+- Generic helpers `cache.SetJSON` and `cache.GetJSON` (`json.go`) store a value as JSON through the `Cache` interface, so a struct, map or slice no longer needs its own `json.Marshal` and `json.Unmarshal` around `Set` and `Get`. `SetJSON(ctx, c, key, v, ttl)` marshals `v` with `encoding/json` and calls `c.Set` with the `ttl`. If the value cannot be encoded it returns the error and does not call `Set`. `GetJSON[T](ctx, c, key)` calls `c.Get` and unmarshals the bytes into a `T`. A miss is still `cache.ErrNotFound`, and bytes that are not valid JSON for `T` return the decode error and the zero value. They work the same on every backend. Added in [#35](https://github.com/champ-isaac/cacheconnector/pull/35). The `Cache` interface and the backends are not changed, so no change is needed in calling code.
 
 ### Changed
 
