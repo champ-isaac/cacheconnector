@@ -72,13 +72,17 @@ jobs:
           govulncheck ./...
 
   test:
-    name: Unit Tests & Coverage
+    name: Unit Tests (Go ${{ matrix.go }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.26"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ matrix.go }}
       - name: Run tests with race detector
         run: go test -race -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
       - name: Enforce coverage threshold
@@ -90,8 +94,20 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: coverage
+          name: coverage-${{ matrix.go }}
           path: coverage.out
+
+  # Keeps the required check name "Unit Tests & Coverage" that branch
+  # protection waits for. It passes only when every Go version passed.
+  test-gate:
+    name: Unit Tests & Coverage
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULT: ${{ needs.test.result }}
+        run: test "$RESULT" = success
 
   verify:
     name: Verify Backends
