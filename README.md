@@ -42,6 +42,7 @@ defer c.Close()
 err = c.Set(ctx, "user:42", []byte("ada"), time.Hour) // ttl 0 or less means no expiry
 v, err := c.Get(ctx, "user:42")
 if errors.Is(err, cache.ErrNotFound) { /* a miss */ }
+fmt.Println(string(v)) // ada
 ```
 
 To run on Redis, change the file to `driver: redis` and set `REDIS_ADDR`, or give a `url:`. Nothing else changes.
@@ -76,10 +77,12 @@ c, err := cache.Open(ctx, "redis://:secret@127.0.0.1:6379/0")
 // or let a config file decide (see above), or the environment:
 c, err = cache.FromFile(ctx, "cache.yaml")
 c, err = cache.FromEnv(ctx)
+if err != nil { return err }
 defer c.Close()
 
 err = c.Set(ctx, "key", []byte("value"), time.Hour) // ttl 0 or less means no expiry
 v, err := c.Get(ctx, "key")                         // cache.ErrNotFound on a miss, for every backend
+fmt.Println(string(v))
 err = c.Delete(ctx, "key")                          // deleting a missing key is not an error
 ```
 
@@ -280,6 +283,7 @@ Then run it through `cachetest.Run(t, newCache, advance)` in its tests. That is 
 
 ```go
 c, err := redis.FromEnv(ctx)   // connects and pings; returns an error if Redis is unreachable
+if err != nil { return err }
 defer c.Close()
 rdb := c.Raw()                  // *redis.Client from github.com/redis/go-redis/v9
 err = rdb.Do(ctx, "WAITAOF", 1, 0, 100).Err()
