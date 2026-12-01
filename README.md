@@ -86,6 +86,18 @@ fmt.Println(string(v))
 err = c.Delete(ctx, "key")                          // deleting a missing key is not an error
 ```
 
+To store a struct, map or slice, use `cache.SetJSON` and `cache.GetJSON`. They wrap `Set` and `Get` with `encoding/json`, on every backend:
+
+```go
+type User struct{ Name string `json:"name"` }
+
+err = cache.SetJSON(ctx, c, "user:42", User{Name: "ada"}, time.Hour)
+u, err := cache.GetJSON[User](ctx, c, "user:42") // cache.ErrNotFound on a miss, a JSON error if the stored bytes are not a User
+fmt.Println(u.Name)
+```
+
+`SetJSON` returns the encoding error and does not call `Set` when the value cannot be encoded. `GetJSON` returns the zero value with any error.
+
 Values are `[]byte`. A returned slice is yours to modify. Every backend passes the same tests (`cachetest`), so code written against `cache.Cache` behaves the same on all of them, with the exceptions in "Backend differences".
 
 ### DSNs
