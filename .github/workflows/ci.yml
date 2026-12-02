@@ -116,6 +116,23 @@ jobs:
           RESULT: ${{ needs.test.result }}
         run: test "$RESULT" = success
 
+  api:
+    name: API Compatibility
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # gorelease compares the public API with the latest release tag and fails
+      # on a breaking change. It cannot compare with a branch. Before the first
+      # tag there is nothing to compare, and it passes.
+      - name: gorelease
+        run: |
+          go install golang.org/x/exp/cmd/gorelease@v0.0.0-20261201173642-769317750722
+          gorelease
+
   verify:
     name: Verify Backends
     if: github.event_name != 'schedule'
