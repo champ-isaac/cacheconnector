@@ -67,7 +67,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          # The newest Go, not the go.mod version: govulncheck also scans the
+          # standard library, and an older patch release has known holes.
+          go-version: stable
       - name: gosec
         run: |
           go install github.com/securego/gosec/v2/cmd/gosec@latest
