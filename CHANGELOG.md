@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.0.0]
 
 ### Added
 
@@ -32,4 +32,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `inmemory.WithCleanupInterval(0)` no longer crashes the process. A zero or negative interval made the background janitor call `time.NewTicker` with a non-positive duration, which panics on a goroutine the caller cannot recover from. The option now ignores a non-positive value and the default of one minute stays. Fixed in [#19](https://github.com/champ-isaac/cacheconnector/pull/19). No change is needed in calling code.
 
-[Unreleased]: https://github.com/champ-isaac/cacheconnector/commits/develop
+[1.0.0]: https://github.com/champ-isaac/cacheconnector/releases/tag/v1.0.0
