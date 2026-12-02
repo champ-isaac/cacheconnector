@@ -23,7 +23,7 @@ const (
 	flMaxLen = 5
 )
 
-var flPolicies = []cache.EvictionPolicy{cache.NoEviction, cache.AllKeysLRU, cache.VolatileLRU}
+var flPolicies = []cache.EvictionPolicy{cache.NoEviction, cache.AllKeysLRU, cache.VolatileLRU, cache.FIFO, cache.LRU, cache.Clock, cache.Sieve}
 
 type flSlot struct {
 	present  bool

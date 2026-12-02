@@ -72,7 +72,7 @@ func TestFactoryLimits(t *testing.T) {
 	for _, bad := range []string{
 		"inmemory:?max_memory=lots",
 		"inmemory:?max_memory=-1",
-		"inmemory:?max_memory=64mb&eviction_policy=lru",
+		"inmemory:?max_memory=64mb&eviction_policy=lruu",
 		"inmemory:?eviction_policy=sometimes",
 	} {
 		_, err = cache.Open(ctx, bad)

@@ -24,7 +24,43 @@ type limiter struct {
 	volatile []*entry
 	intn     func(int) int
 
+	// ev is set for a local policy (cache.EvictionPolicy.Local) and nil for the
+	// eight Redis-style ones, which sample all and volatile instead.
+	ev evictor
+
 	nextExpiry time.Time
+}
+
+// evictor is one exact eviction algorithm. The limiter calls it under
+// Client.mu and keeps its own all and volatile lists in step, so an evictor only
+// orders keys. add, remove and victim run under the write lock. hit runs under
+// the read lock when a Get finds a key, so several hits can run at once and hit
+// must be safe for that. remove is called once for every key that leaves the
+// cache, whatever the reason: a Delete, a sweep, an eviction or a reclaim.
+type evictor interface {
+	// add is called once for a key that is new, after it is stored.
+	add(e *entry)
+	// hit is called for a Get that finds the key and for an overwrite of it.
+	hit(e *entry)
+	remove(e *entry)
+	// victim returns the key to evict next, never keep, or nil when there is
+	// none. It may change the evictor's own state, as the clock hand does, but
+	// it does not remove the key. The limiter does that through remove.
+	victim(keep *entry) *entry
+}
+
+func newEvictor(p cache.EvictionPolicy) evictor {
+	switch p {
+	case cache.FIFO:
+		return &fifoEv{}
+	case cache.LRU:
+		return &lruEv{}
+	case cache.Clock:
+		return &clockEv{}
+	case cache.Sieve:
+		return &sieveEv{}
+	}
+	return nil
 }
 
 // WithMaxMemory caps the accounted size of all entries at n bytes. An entry
@@ -48,10 +84,16 @@ func WithMaxMemory(n int64) Option {
 // candidate always goes first. LFU counts every Get and write of a key and
 // never ages the count. A volatile policy evicts only keys that have a ttl,
 // never falls back to the others, and rejects the write when no key has one.
+//
+// A local policy (cache.FIFO, cache.LRU, cache.Clock, cache.Sieve) is exact
+// and does not sample. It evicts any key. Expired keys are reclaimed before it
+// evicts a live one.
 func WithEvictionPolicy(p cache.EvictionPolicy) Option {
 	return func(c *Client) {
 		if p.Valid() {
-			c.limiter().spec = p.Spec()
+			l := c.limiter()
+			l.spec = p.Spec()
+			l.ev = newEvictor(p)
 		}
 	}
 }
@@ -74,8 +116,12 @@ func (c *Client) setLimited(key, value string, expires time.Time) error {
 	if e != nil {
 		old = e.size
 	}
+	fresh := e == nil
 	for l.used-old+size > l.max {
 		now := c.now()
+		if l.ev != nil && c.reclaimExpired(now, e) {
+			continue
+		}
 		v := l.victim(now, e)
 		if v == nil && e != nil && e.expired(now) {
 			delete(c.data, key)
@@ -100,6 +146,7 @@ func (c *Client) setLimited(key, value string, expires time.Time) error {
 		e = &entry{key: key, pos: len(l.all)}
 		l.all = append(l.all, e)
 		c.data[key] = e
+		fresh = true
 	}
 	had, has := !e.expires.IsZero(), !expires.IsZero()
 	switch {
@@ -114,7 +161,14 @@ func (c *Client) setLimited(key, value string, expires time.Time) error {
 	if has && expires.Before(l.nextExpiry) {
 		l.nextExpiry = expires
 	}
-	c.touch(e)
+	switch {
+	case l.ev == nil:
+		c.touch(e)
+	case fresh:
+		l.ev.add(e)
+	default:
+		l.ev.hit(e)
+	}
 	return nil
 }
 
@@ -140,6 +194,9 @@ func (c *Client) reclaimExpired(now time.Time, keep *entry) bool {
 }
 
 func (l *limiter) victim(now time.Time, keep *entry) *entry {
+	if l.ev != nil {
+		return l.ev.victim(keep)
+	}
 	pool := l.all
 	if !l.spec.Evictable(false) {
 		pool = l.volatile
@@ -192,6 +249,8 @@ func (c *Client) touch(e *entry) {
 		fallthrough
 	case cache.RankLRU:
 		e.last.Store(c.tick.Add(1))
+	case cache.RankLocal:
+		c.lim.ev.hit(e)
 	}
 }
 
@@ -200,6 +259,9 @@ func (l *limiter) unlink(e *entry) {
 		return
 	}
 	l.used -= e.size
+	if l.ev != nil {
+		l.ev.remove(e)
+	}
 	l.all = swapDelete(l.all, e.pos, posOf)
 	if !e.expires.IsZero() {
 		l.volatile = swapDelete(l.volatile, e.vpos, vposOf)

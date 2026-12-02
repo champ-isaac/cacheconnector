@@ -15,6 +15,12 @@ type entry struct {
 	freq    atomic.Uint32
 	pos     int
 	vpos    int
+
+	// Used by the local eviction policies only (see evictor). prev and next
+	// thread the entry onto one list. visited is set by a read and cleared by
+	// the clock hand or the sieve hand.
+	prev, next *entry
+	visited    atomic.Bool
 }
 
 type Client struct {
