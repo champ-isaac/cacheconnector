@@ -49,16 +49,6 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
-      # Compile and lint the files behind the integration build tag
-      # (redis/tests, valkey/tests, memcached/tests). This starts no servers and
-      # runs none of those tests; they need the docker compose stack.
-      - name: go vet (integration tag)
-        run: go vet -tags integration ./...
-      - name: golangci-lint (integration tag)
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.15.0
-          args: --build-tags integration
 
   security:
     name: Security
@@ -144,12 +134,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # Starts only the three servers the verify skill drives (not redis-ui).
-      # Ports and container names come from docker-compose.yaml; verify.sh
-      # waits until each backend answers a Set/Get round trip.
-      - name: Start redis, valkey and memcached
-        run: docker compose up -d redis valkey memcached
-      - name: Verify all backends through the public API
+      # The inmemory backend runs inside the driver, so no server is started.
+      # The check name stays "Verify Backends" because branch protection
+      # requires it. Redis, Valkey and Memcached are verified in layer2.
+      - name: Verify the inmemory backend through the public API
         run: .claude/skills/verify-layer1-cache-connector/scripts/verify.sh all
       - uses: actions/upload-artifact@v7
         if: always()

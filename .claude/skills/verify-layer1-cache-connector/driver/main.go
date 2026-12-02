@@ -12,21 +12,16 @@ import (
 	"time"
 
 	cache "github.com/champ-isaac/layer1-cache-connector"
-	_ "github.com/champ-isaac/layer1-cache-connector/all"
+	_ "github.com/champ-isaac/layer1-cache-connector/inmemory"
 )
 
 type target struct {
 	name string
 	yaml string
-
-	emptyKeyOK bool
 }
 
 var targets = []target{
-	{"inmemory", "driver: inmemory\n", true},
-	{"redis", "driver: redis\nurl: redis://default:user@127.0.0.1:6381/15\n", true},
-	{"valkey", "driver: valkey\nurl: valkey://default:user@127.0.0.1:6380/15\n", true},
-	{"memcached", "driver: memcached\nurl: memcached://127.0.0.1:11211\n", false},
+	{"inmemory", "driver: inmemory\n"},
 }
 
 var fails int
@@ -103,14 +98,14 @@ func doctor(ctx context.Context, dir, run string) {
 func registry(ctx context.Context, dir string) {
 	fmt.Println("registry")
 	names := cache.Backends()
-	check(strings.Join(names, ",") == "inmemory,memcached,redis,rediss,valkey,valkeys",
-		"Backends() lists every registered scheme, sorted", strings.Join(names, ","))
+	check(strings.Join(names, ",") == "inmemory",
+		"Backends() lists the one backend this module registers", strings.Join(names, ","))
 
 	_, err := cache.Open(ctx, "nosuch:")
 	check(err != nil && strings.Contains(err.Error(), "unknown backend") && strings.Contains(err.Error(), "inmemory"),
 		`Open("nosuch:") names the registered backends`, fmt.Sprint(err))
 
-	_, err = cache.FromConfig(ctx, cache.Config{Driver: "redis", URL: "valkey://127.0.0.1:1"})
+	_, err = cache.FromConfig(ctx, cache.Config{Driver: "inmemory", URL: "other://127.0.0.1:1"})
 	check(err != nil && strings.Contains(err.Error(), "does not match"),
 		"FromConfig rejects driver/url mismatch", fmt.Sprint(err))
 
@@ -196,15 +191,9 @@ func drive(ctx context.Context, t target, dir, run string) {
 	check(string(v) == "k", "key with : / - . round trips", fmt.Sprintf("got %q", v))
 
 	err = c.Set(ctx, "", []byte("e"), time.Minute)
-	if t.emptyKeyOK {
-		_, gerr = c.Get(ctx, "")
-		check(err == nil && gerr == nil, `Set("") and Get("") work`, fmt.Sprintf("set err=%v get err=%v", err, gerr))
-		_ = c.Delete(ctx, "")
-	} else {
-		_, gerr = c.Get(ctx, "")
-		check(err != nil && gerr != nil && !errors.Is(gerr, cache.ErrNotFound),
-			`Set("") and Get("") return an error that is not ErrNotFound`, fmt.Sprintf("set err=%v get err=%v", err, gerr))
-	}
+	_, gerr = c.Get(ctx, "")
+	check(err == nil && gerr == nil, `Set("") and Get("") work`, fmt.Sprintf("set err=%v get err=%v", err, gerr))
+	_ = c.Delete(ctx, "")
 
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
