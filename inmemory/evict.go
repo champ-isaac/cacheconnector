@@ -27,6 +27,8 @@ type limiter struct {
 	// ev is set for a local policy (cache.EvictionPolicy.Local) and nil for the
 	// eight Redis-style ones, which sample all and volatile instead.
 	ev evictor
+	an announcer // ev, when it also implements announcer
+	rs resizer   // ev, when it also implements resizer
 
 	nextExpiry time.Time
 }
@@ -49,8 +51,31 @@ type evictor interface {
 	victim(keep *entry) *entry
 }
 
-func newEvictor(p cache.EvictionPolicy) evictor {
+// An evictor may also implement these two. The limiter finds them once, when
+// the policy is set.
+type (
+	// announcer hears the key of a write that is about to add a new key, before
+	// any key is evicted for it. ARC needs it, because which list it evicts from
+	// depends on whether the key was recently evicted.
+	announcer interface{ announce(key string) }
+	// resizer hears that a key already in the cache was overwritten with a value
+	// of another size. delta is the change in bytes, and e.size is already the
+	// new size. A policy that keeps a byte count per list adjusts it here.
+	resizer interface{ resized(e *entry, delta int64) }
+)
+
+func newEvictor(p cache.EvictionPolicy, l *limiter) evictor {
 	switch p {
+	case cache.LFU:
+		return &lfuEv{}
+	case cache.SLRU:
+		return &slruEv{lim: l}
+	case cache.TwoQ:
+		return &twoQEv{lim: l}
+	case cache.S3FIFO:
+		return &s3Ev{lim: l}
+	case cache.ARC:
+		return &arcEv{lim: l}
 	case cache.FIFO:
 		return &fifoEv{}
 	case cache.LRU:
@@ -85,15 +110,17 @@ func WithMaxMemory(n int64) Option {
 // never ages the count. A volatile policy evicts only keys that have a ttl,
 // never falls back to the others, and rejects the write when no key has one.
 //
-// A local policy (cache.FIFO, cache.LRU, cache.Clock, cache.Sieve) is exact
-// and does not sample. It evicts any key. Expired keys are reclaimed before it
-// evicts a live one.
+// A local policy (cache.FIFO, cache.LRU, cache.Clock, cache.Sieve, cache.LFU,
+// cache.SLRU, cache.TwoQ, cache.S3FIFO, cache.ARC) is exact and does not sample.
+// It evicts any key. Expired keys are reclaimed before it evicts a live one.
 func WithEvictionPolicy(p cache.EvictionPolicy) Option {
 	return func(c *Client) {
 		if p.Valid() {
 			l := c.limiter()
 			l.spec = p.Spec()
-			l.ev = newEvictor(p)
+			l.ev = newEvictor(p, l)
+			l.an, _ = l.ev.(announcer)
+			l.rs, _ = l.ev.(resizer)
 		}
 	}
 }
@@ -117,6 +144,9 @@ func (c *Client) setLimited(key, value string, expires time.Time) error {
 		old = e.size
 	}
 	fresh := e == nil
+	if fresh && l.an != nil {
+		l.an.announce(key)
+	}
 	for l.used-old+size > l.max {
 		now := c.now()
 		if l.ev != nil && c.reclaimExpired(now, e) {
@@ -158,6 +188,9 @@ func (c *Client) setLimited(key, value string, expires time.Time) error {
 	}
 	l.used += size - old
 	e.value, e.expires, e.size = value, expires, size
+	if !fresh && l.rs != nil {
+		l.rs.resized(e, size-old)
+	}
 	if has && expires.Before(l.nextExpiry) {
 		l.nextExpiry = expires
 	}

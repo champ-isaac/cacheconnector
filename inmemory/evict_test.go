@@ -265,6 +265,11 @@ func TestEvictableRuleEndToEnd(t *testing.T) {
 		cache.LRU:            {true, true},
 		cache.Clock:          {true, true},
 		cache.Sieve:          {true, true},
+		cache.LFU:            {true, true},
+		cache.SLRU:           {true, true},
+		cache.TwoQ:           {true, true},
+		cache.S3FIFO:         {true, true},
+		cache.ARC:            {true, true},
 	}
 	require.Len(t, evictable, len(cache.EvictionPolicies()))
 	for p, want := range evictable {

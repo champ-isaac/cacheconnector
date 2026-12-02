@@ -68,6 +68,12 @@ const (
 	LRU   EvictionPolicy = "lru"
 	Clock EvictionPolicy = "clock"
 	Sieve EvictionPolicy = "sieve"
+
+	LFU    EvictionPolicy = "lfu"
+	SLRU   EvictionPolicy = "slru"
+	TwoQ   EvictionPolicy = "2q"
+	S3FIFO EvictionPolicy = "s3-fifo"
+	ARC    EvictionPolicy = "arc"
 )
 
 type Scope uint8
@@ -106,6 +112,11 @@ var specs = map[EvictionPolicy]PolicySpec{
 	LRU:            {AllKeys, RankLocal},
 	Clock:          {AllKeys, RankLocal},
 	Sieve:          {AllKeys, RankLocal},
+	LFU:            {AllKeys, RankLocal},
+	SLRU:           {AllKeys, RankLocal},
+	TwoQ:           {AllKeys, RankLocal},
+	S3FIFO:         {AllKeys, RankLocal},
+	ARC:            {AllKeys, RankLocal},
 }
 
 // Evictable reports whether a key may be evicted under the policy. A volatile

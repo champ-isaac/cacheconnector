@@ -55,14 +55,18 @@ func TestParseEvictionPolicy(t *testing.T) {
 
 func TestEvictionPolicies(t *testing.T) {
 	want := []EvictionPolicy{
-		"allkeys-lfu", "allkeys-lru", "allkeys-random", "clock", "fifo", "lru", "noeviction", "sieve",
+		"2q", "allkeys-lfu", "allkeys-lru", "allkeys-random", "arc", "clock", "fifo", "lfu", "lru",
+		"noeviction", "s3-fifo", "sieve", "slru",
 		"volatile-lfu", "volatile-lru", "volatile-random", "volatile-ttl",
 	}
 	assert.Equal(t, want, EvictionPolicies())
 }
 
 func TestLocalPoliciesAreTheOnesNoServerCanApply(t *testing.T) {
-	local := map[EvictionPolicy]bool{FIFO: true, LRU: true, Clock: true, Sieve: true}
+	local := map[EvictionPolicy]bool{
+		FIFO: true, LRU: true, Clock: true, Sieve: true,
+		LFU: true, SLRU: true, TwoQ: true, S3FIFO: true, ARC: true,
+	}
 	for _, p := range EvictionPolicies() {
 		assert.Equal(t, local[p], p.Local(), "%s", p)
 	}
@@ -84,6 +88,11 @@ func TestEvictableRule(t *testing.T) {
 		LRU:            {true, true},
 		Clock:          {true, true},
 		Sieve:          {true, true},
+		LFU:            {true, true},
+		SLRU:           {true, true},
+		TwoQ:           {true, true},
+		S3FIFO:         {true, true},
+		ARC:            {true, true},
 	}
 	require.Len(t, want, len(EvictionPolicies()), "every policy has a row")
 	for p, w := range want {
