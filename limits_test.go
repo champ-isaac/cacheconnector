@@ -46,19 +46,27 @@ func TestParseEvictionPolicy(t *testing.T) {
 	got, err := ParseEvictionPolicy("  ALLKEYS-LRU ")
 	require.NoError(t, err)
 	assert.Equal(t, AllKeysLRU, got, "case and spaces are ignored")
-	for _, in := range []string{"", "lru", "allkeys", "volatile-lrux", "allkeys_lru"} {
+	for _, in := range []string{"", "lruu", "allkeys", "volatile-lrux", "allkeys_lru"} {
 		_, err := ParseEvictionPolicy(in)
 		require.Error(t, err, in)
 		assert.Contains(t, err.Error(), "volatile-ttl", "the error lists the valid names")
 	}
 }
 
-func TestEvictionPoliciesAreTheEightOfRedis(t *testing.T) {
+func TestEvictionPolicies(t *testing.T) {
 	want := []EvictionPolicy{
-		"allkeys-lfu", "allkeys-lru", "allkeys-random", "noeviction",
+		"allkeys-lfu", "allkeys-lru", "allkeys-random", "clock", "fifo", "lru", "noeviction", "sieve",
 		"volatile-lfu", "volatile-lru", "volatile-random", "volatile-ttl",
 	}
 	assert.Equal(t, want, EvictionPolicies())
+}
+
+func TestLocalPoliciesAreTheOnesNoServerCanApply(t *testing.T) {
+	local := map[EvictionPolicy]bool{FIFO: true, LRU: true, Clock: true, Sieve: true}
+	for _, p := range EvictionPolicies() {
+		assert.Equal(t, local[p], p.Local(), "%s", p)
+	}
+	assert.False(t, EvictionPolicy("nope").Local(), "an unknown name is not local")
 }
 
 func TestEvictableRule(t *testing.T) {
@@ -72,6 +80,10 @@ func TestEvictableRule(t *testing.T) {
 		VolatileLFU:    {true, false},
 		VolatileRandom: {true, false},
 		VolatileTTL:    {true, false},
+		FIFO:           {true, true},
+		LRU:            {true, true},
+		Clock:          {true, true},
+		Sieve:          {true, true},
 	}
 	require.Len(t, want, len(EvictionPolicies()), "every policy has a row")
 	for p, w := range want {
@@ -108,7 +120,7 @@ func TestLimitsFromConfig(t *testing.T) {
 
 	_, err = Config{MaxMemory: "lots"}.Limits()
 	assert.ErrorContains(t, err, "max_memory")
-	_, err = Config{EvictionPolicy: "lru"}.Limits()
+	_, err = Config{EvictionPolicy: "lruu"}.Limits()
 	assert.ErrorContains(t, err, "eviction_policy")
 }
 
@@ -195,7 +207,7 @@ func TestFromFileReadsTheLimits(t *testing.T) {
 	assert.Contains(t, err.Error(), "max_memory")
 	assert.Contains(t, err.Error(), "cache.yaml", "the error names the file")
 
-	_, err = FromFile(ctx, writeConfig(t, "driver: fake\neviction_policy: lru\n"))
+	_, err = FromFile(ctx, writeConfig(t, "driver: fake\neviction_policy: lruu\n"))
 	assert.ErrorContains(t, err, "eviction_policy")
 
 	cfg, err := ReadConfig(writeConfig(t, "driver: fake\nmax_memory: 2gb\n"))

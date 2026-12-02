@@ -261,6 +261,10 @@ func TestEvictableRuleEndToEnd(t *testing.T) {
 		cache.VolatileLFU:    {true, false},
 		cache.VolatileRandom: {true, false},
 		cache.VolatileTTL:    {true, false},
+		cache.FIFO:           {true, true},
+		cache.LRU:            {true, true},
+		cache.Clock:          {true, true},
+		cache.Sieve:          {true, true},
 	}
 	require.Len(t, evictable, len(cache.EvictionPolicies()))
 	for p, want := range evictable {
@@ -320,7 +324,7 @@ func TestLimitOptions(t *testing.T) {
 	}
 
 	t.Run("invalid policy stays noeviction", func(t *testing.T) {
-		c := New(WithMaxMemory(2*unit), WithEvictionPolicy("lru"))
+		c := New(WithMaxMemory(2*unit), WithEvictionPolicy("lruu"))
 		defer func() { _ = c.Close() }()
 		set(t, c, "a", "x", 0)
 		set(t, c, "b", "x", 0)

@@ -7,7 +7,7 @@ This module is layer 1 of two. It holds the interface, the registry that picks a
 ## What it does for your project
 
 - **One interface for tests and production.** Use the in-memory backend in tests and local development. A backend from layer 2 can take its place in production without a code change.
-- **A cache that cannot grow without a bound.** The in-memory backend has a default limit of 256 MB with the `allkeys-lru` policy. Eight eviction policies are available through two settings, `max_memory` and `eviction_policy`. A write that does not fit returns `cache.ErrOutOfMemory`.
+- **A cache that cannot grow without a bound.** The in-memory backend has a default limit of 256 MB with the `allkeys-lru` policy. Twelve eviction policies are available through two settings, `max_memory` and `eviction_policy`. Eight are the Redis policies. Four are exact algorithms that only this module runs (see [Local policies](#local-policies)). A write that does not fit returns `cache.ErrOutOfMemory`.
 - **One place for connection settings.** Other programs load them through this module and do not define their own.
 - **Mistakes show up at start-up.** The config file is strict, so a typo or a bad value fails before the first request. Errors never contain the DSN, so a password does not reach your logs.
 - **One TTL rule.** A positive ttl expires the value and a ttl of zero or less never does.
@@ -55,7 +55,7 @@ Jump to: [Packages](#packages) · [Use](#use) · [Config file](#choosing-the-dri
 | Package | What it does |
 |---|---|
 | `cache` (root) | The `Cache` interface (`Get`, `Set`, `Delete`, `Ping`, `Close`), `ErrNotFound`, and the registry: `FromFile(ctx, path)`, `ReadConfig(path)`, `FromConfig(ctx, Config)`, `Config.DriverName()`, `Open(ctx, dsn)`, `FromEnv(ctx)`, `Register`, `Backends`, and the memory limit types `Limits`, `EvictionPolicy`, `ErrOutOfMemory`. Also `SetJSON` and `GetJSON` |
-| `inmemory` | Process-local map with TTL, swept in the background, with an optional memory limit and the eight eviction policies. Scheme `inmemory` |
+| `inmemory` | Process-local map with TTL, swept in the background, with an optional memory limit and twelve eviction policies. Scheme `inmemory` |
 | `cachetest` | The behaviour every backend must have, run from each backend's tests |
 
 The root package has no backend dependency. Each backend registers itself in `init`, like a `database/sql` driver. Import the backend package to compile it in and choose it at run time:
@@ -114,7 +114,7 @@ An error from `Open` never contains the DSN, because it can hold a password. A b
 | `CACHE_URL` | a DSN; wins over `CACHE_BACKEND` | none |
 | `CACHE_BACKEND` | the name of a registered backend, `inmemory` here | `inmemory` |
 | `CACHE_MAX_MEMORY` | memory limit, for example `64mb`; same meaning as `max_memory` in the config file | `256mb` on `inmemory` |
-| `CACHE_EVICTION_POLICY` | one of the eight policies; same meaning as `eviction_policy` | `allkeys-lru` with the default limit, `noeviction` with a `max_memory` you set |
+| `CACHE_EVICTION_POLICY` | one of the twelve policies; same meaning as `eviction_policy` | `allkeys-lru` with the default limit, `noeviction` with a `max_memory` you set |
 
 Values are trimmed. A backend from layer 2 reads further variables of its own, such as the server address.
 
@@ -200,7 +200,7 @@ A cache that only grows is a memory leak with a nice name. Two optional settings
 ```yaml
 driver: inmemory
 max_memory: 64mb              # bytes, or a whole number with b, kb, mb or gb (powers of 1024). 0: no limit. Unset: 256mb on inmemory
-eviction_policy: allkeys-lru  # one of the eight policies below. Unset: allkeys-lru with the default limit, noeviction with a max_memory you set
+eviction_policy: allkeys-lru  # one of the policies below. Unset: allkeys-lru with the default limit, noeviction with a max_memory you set
 ```
 
 - Set a value in one place only. A value in both the config and the `url` is an error, so the winner is never a guess.
@@ -217,8 +217,29 @@ eviction_policy: allkeys-lru  # one of the eight policies below. Unset: allkeys-
 | `volatile-lfu` | Evicts the least frequently used key that has a TTL | Mixed workloads with hot cached keys |
 | `volatile-random` | Evicts a random key that has a TTL | Simple TTL-based caching |
 | `volatile-ttl` | Evicts the key with the shortest remaining TTL | Expiration-priority workloads |
+| `fifo` | Evicts the key that was stored first. A read changes nothing | Cheapest bookkeeping, scan-heavy data |
+| `lru` | Evicts the least recently used key, exactly | General-purpose cache that needs a precise order |
+| `clock` | Second chance. Skips a key that was read since the hand last passed | LRU-like hit ratio with cheap reads |
+| `sieve` | Evicts a key that was not read since the hand last passed, and leaves read keys in place | Skewed traffic with scans |
 
 A write the cache cannot make room for returns an error that satisfies `errors.Is(err, cache.ErrOutOfMemory)`. The old value of the key, if there was one, is kept.
+
+### Local policies
+
+`fifo`, `lru`, `clock` and `sieve` are exact algorithms that only `inmemory` runs. A server cannot apply them, so a layer 2 backend rejects them when it opens, and `cache.EvictionPolicy.Local()` tells you which names those are. They differ from the sampled `allkeys-*` policies in three ways.
+
+- They are exact. `lru` always evicts the oldest use. `allkeys-lru` picks the oldest of a sample of 5 keys.
+- They evict any key, as an `allkeys-*` policy does. Every one of them takes a write that fits once all other keys are gone.
+- An expired key is removed before a live one is evicted.
+
+| Policy | A read | Cost of a read | Keeps |
+|---|---|---|---|
+| `fifo` | does nothing | none, read lock only | nothing it has not stored last |
+| `lru` | moves the key to the front | one short lock shared by readers | the keys used most recently |
+| `clock` | sets a mark | one atomic store, read lock only | keys read since the hand passed |
+| `sieve` | sets a mark | one atomic store, read lock only | keys read since the hand passed, in place |
+
+An overwrite counts as a read. A key is never evicted by the write that replaces it.
 
 ### Volatile policies and keys without a TTL
 
@@ -248,6 +269,8 @@ n := cache.DefaultMaxMemory()        // the current default, in bytes
 ### How `inmemory` enforces the limit
 
 The size counted for an entry is `len(key) + len(value) + 64` bytes, which is an estimate of what the cache holds and not the process's resident memory. The victim is chosen from a sample of up to 5 keys, as Redis does, so `lru`, `lfu` and `ttl` are approximate when more than 5 keys qualify. An expired key in the sample is always evicted first. `lfu` counts accesses and does not age them. An entry larger than the whole limit is rejected without evicting anything. Expired keys that the background sweep has not removed yet do not block a write. When no key can be evicted (`noeviction`, or a `volatile-*` policy with no other key to choose), the cache removes every expired key first and rejects the write only if that frees nothing.
+
+The local policies do not sample. See [Local policies](#local-policies).
 
 A backend from layer 2 passes the limit and policy to its server, or refuses them when the server cannot take them. Its README says which.
 
@@ -318,11 +341,11 @@ flowchart TB
 
 ### Memory limits and eviction: design
 
-One typed model sits in the root package (`limits.go`). Each of the eight policies is a row of a table, a `PolicySpec` with a **scope** (all keys, or only keys with a TTL) and a **rank** (none, least recently used, least frequently used, random, shortest TTL). There is no `switch` over policy names anywhere. The one rule that decides whether a key may be evicted is `PolicySpec.Evictable(hasTTL)`: a volatile scope only admits a key that has a TTL, and there is no fallback to the all-keys scope.
+One typed model sits in the root package (`limits.go`). Each of the twelve policies is a row of a table, a `PolicySpec` with a **scope** (all keys, or only keys with a TTL) and a **rank** (none, least recently used, least frequently used, random, shortest TTL, or local). The four local policies share the rank `local`, which says that a server cannot apply them. Outside `inmemory` there is no `switch` over policy names. The one rule that decides whether a key may be evicted is `PolicySpec.Evictable(hasTTL)`: a volatile scope only admits a key that has a TTL, and there is no fallback to the all-keys scope.
 
 The settings cross two boundaries, and each is checked once. At the config boundary (`ReadConfig`, `FromConfig`, `FromEnv`) the text is parsed into typed `Limits`, a bad value fails before any backend is opened, and the values are merged into the DSN query, so the config file, the DSN and the environment all reach a backend the same way. At the backend boundary each factory reads `Limits` with `LimitsFromQuery` and acts on it. The root package never imports a backend.
 
-The in-memory backend keeps its map and adds, only when a limit is set, two index slices (every entry, and the entries that have a TTL), a running byte count, and a per-entry access tick and counter. A write that does not fit evicts under the same write lock that already guards the map. `Get` still takes only the read lock: it updates the tick and counter with atomics. With `max_memory: 0` none of this exists, which keeps the unlimited path as it was. Without that setting, the default limit makes it exist.
+The in-memory backend keeps its map and adds, only when a limit is set, two index slices (every entry, and the entries that have a TTL), a running byte count, and a per-entry access tick and counter. A write that does not fit evicts under the same write lock that already guards the map. `Get` still takes only the read lock: it updates the tick and counter with atomics. A local policy replaces the sampling with an unexported `evictor` of four calls (`add`, `hit`, `remove`, `victim`), one file per algorithm. The limiter calls `remove` from the one place every removal goes through, so an evictor cannot fall out of step with the map. With `max_memory: 0` none of this exists, which keeps the unlimited path as it was. Without that setting, the default limit makes it exist.
 
 ## Development
 

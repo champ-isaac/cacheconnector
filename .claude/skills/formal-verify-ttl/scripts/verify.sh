@@ -9,7 +9,7 @@ set -u
 SKILL="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$SKILL/../../.." && pwd)"
 SYNC="$(sed -n 's/^sync-commit: //p' "$SKILL/SKILL.md" | head -1)"
-COVERED="inmemory/client.go inmemory/cache.go inmemory/evict.go"
+COVERED="inmemory/client.go inmemory/cache.go inmemory/evict.go inmemory/evict_list.go inmemory/evict_fifo.go inmemory/evict_lru.go inmemory/evict_clock.go inmemory/evict_sieve.go"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$REPO"
@@ -82,6 +82,10 @@ case "${1:-}" in
     mutate "limited: an entry that exactly fits is rejected"               inmemory/evict.go 's/for l\.used-old\+size > l\.max \{/for l.used-old+size >= l.max {/' || bad=1
     mutate "limited: an overwrite forgets the old size, so the count drifts" inmemory/evict.go 's/l\.used \+= size - old/l.used += size/' || bad=1
     mutate "limited: a volatile policy may evict a key that has no ttl"      inmemory/evict.go 's/if !l\.spec\.Evictable\(false\) \{/if false {/' || bad=1
+    # the local policies behind the evictor seam: with 2 keys only these break rules every order shares
+    mutate "local: a key that leaves the cache is not removed from the policy" inmemory/evict.go 's/\tif l\.ev != nil \{\n\t\tl\.ev\.remove\(e\)\n\t\}\n//' || bad=1
+    mutate "local: a write may evict the key it is replacing"                inmemory/evict_fifo.go 's/return f\.q\.oldestExcept\(keep\)/return f.q.back/' || bad=1
+    mutate "local: the sieve hand evicts a key it was told to keep"          inmemory/evict_sieve.go 's/if e != keep \{/if true {/' || bad=1
     exit $bad ;;
   drift) drift ;;
   *) sed -n 2,7p "$0"; exit 2 ;;

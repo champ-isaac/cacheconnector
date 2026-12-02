@@ -59,6 +59,17 @@ const (
 	VolatileTTL    EvictionPolicy = "volatile-ttl"
 )
 
+// The local policies are exact algorithms that only the inmemory backend runs.
+// A server backend cannot apply them and must reject them (see Local). They
+// evict any key, like the allkeys policies, and a write that does not fit
+// evicts until it does.
+const (
+	FIFO  EvictionPolicy = "fifo"
+	LRU   EvictionPolicy = "lru"
+	Clock EvictionPolicy = "clock"
+	Sieve EvictionPolicy = "sieve"
+)
+
 type Scope uint8
 
 const (
@@ -74,6 +85,7 @@ const (
 	RankLFU
 	RankRandom
 	RankTTL
+	RankLocal
 )
 
 type PolicySpec struct {
@@ -90,6 +102,10 @@ var specs = map[EvictionPolicy]PolicySpec{
 	VolatileLFU:    {VolatileKeys, RankLFU},
 	VolatileRandom: {VolatileKeys, RankRandom},
 	VolatileTTL:    {VolatileKeys, RankTTL},
+	FIFO:           {AllKeys, RankLocal},
+	LRU:            {AllKeys, RankLocal},
+	Clock:          {AllKeys, RankLocal},
+	Sieve:          {AllKeys, RankLocal},
 }
 
 // Evictable reports whether a key may be evicted under the policy. A volatile
@@ -106,6 +122,10 @@ func (p EvictionPolicy) Valid() bool {
 }
 
 func (p EvictionPolicy) Spec() PolicySpec { return specs[p] }
+
+// Local reports whether only the inmemory backend can run the policy. A
+// backend whose server owns eviction must reject a local policy when it opens.
+func (p EvictionPolicy) Local() bool { return specs[p].Rank == RankLocal }
 
 func EvictionPolicies() []EvictionPolicy {
 	names := make([]EvictionPolicy, 0, len(specs))
