@@ -98,7 +98,7 @@ jobs:
           echo "Total coverage: ${total}% (required: ${COVERAGE_THRESHOLD}%)"
           awk -v t="$total" -v min="$COVERAGE_THRESHOLD" 'BEGIN { exit (t+0 >= min+0) ? 0 : 1 }' \
             || { echo "::error::Coverage ${total}% is below ${COVERAGE_THRESHOLD}%"; exit 1; }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: coverage-${{ matrix.go }}
@@ -149,7 +149,7 @@ jobs:
         run: docker compose up -d redis valkey memcached
       - name: Verify all backends through the public API
         run: .claude/skills/verify-cacheconnector/scripts/verify.sh all
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: verify-evidence
