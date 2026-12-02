@@ -27,8 +27,8 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Check formatting
@@ -64,10 +64,12 @@ jobs:
     name: Security
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          # The newest Go, not the go.mod version: govulncheck also scans the
+          # standard library, and an older patch release has known holes.
+          go-version: stable
       - name: gosec
         run: |
           go install github.com/securego/gosec/v2/cmd/gosec@latest
@@ -86,8 +88,8 @@ jobs:
       matrix:
         go: ["1.26"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
       - name: Run tests with race detector
@@ -98,7 +100,7 @@ jobs:
           echo "Total coverage: ${total}% (required: ${COVERAGE_THRESHOLD}%)"
           awk -v t="$total" -v min="$COVERAGE_THRESHOLD" 'BEGIN { exit (t+0 >= min+0) ? 0 : 1 }' \
             || { echo "::error::Coverage ${total}% is below ${COVERAGE_THRESHOLD}%"; exit 1; }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: coverage-${{ matrix.go }}
@@ -121,8 +123,8 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       # gorelease compares the public API with the latest release tag and fails
@@ -138,8 +140,8 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       # Starts only the three servers the verify skill drives (not redis-ui).
@@ -149,7 +151,7 @@ jobs:
         run: docker compose up -d redis valkey memcached
       - name: Verify all backends through the public API
         run: .claude/skills/verify-cacheconnector/scripts/verify.sh all
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: verify-evidence
