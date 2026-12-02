@@ -16,10 +16,9 @@ A caller can give an entry a lifetime. After it passes, Get returns `cache.ErrNo
 
 Preconditions: baseline from the README.
 
-- **Expiry.** `verify.sh drive`. Each backend section ends with `Get right after Set with ttl 2s` showing `got "soon"` and `Get after the ttl has passed` showing `cache: key not found`.
+- **Expiry.** `verify.sh drive`. The `backend inmemory` section ends with `Get right after Set with ttl 2s` showing `got "soon"` and `Get after the ttl has passed` showing `cache: key not found`.
 
 ## Gotchas
 
-- Memcached rounds a ttl up to whole seconds and can expire an entry up to one second early. A 1 second ttl can already be gone at the first Get, so never shorten the 2 second value.
-- Memcached stores expiry as a 32-bit Unix time, so a ttl that ends after 19 January 2038 is clamped. The driver does not test that.
-- Each backend adds about 3.2 seconds of waiting.
+- `inmemory` expires an entry on read and sweeps expired entries in the background. The driver checks only the read path. The exhaustive check of the ttl rule is the `formal-verify-ttl` skill.
+- The wait adds about 3.2 seconds to a run.

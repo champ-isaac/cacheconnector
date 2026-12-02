@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Formal TTL check for layer1-cache-connector.
-#   verify.sh check     run the six checks against the real code (about 15 s)
+#   verify.sh check     run the five checks against the real code (about 15 s)
 #   verify.sh mutants   break the code on purpose, once per mutant, and confirm each break is caught
-#   verify.sh fuzz [d]  extra random search on memcached expiration, default 30s
 #   verify.sh drift     list covered files that changed since the sync commit
 # check and mutants never edit the repo: they reach the packages through `go test -overlay`.
-# fuzz is the exception: it copies one file into memcached/ for its run and removes it on exit.
+# Check 1, the memcached ttl check, lives in the layer2-cache-connector module.
 set -u
 SKILL="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$SKILL/../../.." && pwd)"
 SYNC="$(sed -n 's/^sync-commit: //p' "$SKILL/SKILL.md" | head -1)"
-COVERED="memcached/client.go inmemory/client.go inmemory/cache.go inmemory/evict.go"
+COVERED="inmemory/client.go inmemory/cache.go inmemory/evict.go"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$REPO"
@@ -18,8 +17,7 @@ cd "$REPO"
 overlay() { # overlay <out.json> [<repo-relative real file> <replacement>]
   out=$1; shift
   {
-    printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s"' \
-      "$REPO/memcached/zz_formal_test.go" "$SKILL/checks/memcached/expiration_test.go" \
+    printf '{"Replace":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s"' \
       "$REPO/inmemory/zz_formal_test.go" "$SKILL/checks/inmemory/lifetime_test.go" \
       "$REPO/inmemory/zz_formal_cleanup_test.go" "$SKILL/checks/inmemory/cleanup_test.go" \
       "$REPO/inmemory/zz_formal_concurrent_test.go" "$SKILL/checks/inmemory/concurrent_test.go" \
@@ -30,7 +28,7 @@ overlay() { # overlay <out.json> [<repo-relative real file> <replacement>]
 }
 
 run() { # run <overlay.json> [packages]: every check, then check 5, which is built only under -race. PATTERN narrows the plain run.
-  pkgs=${2:-./memcached ./inmemory}
+  pkgs=${2:-./inmemory}
   go test -count=1 -overlay "$1" -run "${PATTERN:-TestFormal}" $pkgs || return 1
   case " $pkgs " in
     *" ./inmemory "*) go test -race -count=1 -overlay "$1" -run 'TestFormalConcurrent' ./inmemory ;;
@@ -65,11 +63,6 @@ case "${1:-}" in
     run "$WORK/o.json" ;;
   mutants)
     bad=0
-    mutate "memcached: sub-second ttl no longer rounds up"      memcached/client.go 's/\t\tsecs\+\+/\t\tsecs += 0/'                       || bad=1
-    mutate "memcached: 30-day switch moved to 60 days"          memcached/client.go 's/ttl > maxRelativeTTL/ttl > 2*maxRelativeTTL/' || bad=1
-    mutate "memcached: int32 ceiling removed"                   memcached/client.go 's/secs > math\.MaxInt32/secs > math.MaxInt64/' || bad=1
-    mutate "memcached: absolute timestamp forgets the clock"    memcached/client.go 's/secs \+= now\.Unix\(\)/secs += 0/'          || bad=1
-    mutate "memcached: non-positive ttl becomes 1 second"       memcached/client.go 's/(if ttl <= 0 \{\n\t\treturn )0/${1}1/'      || bad=1
     mutate "inmemory: entry lives one tick past its deadline"   inmemory/client.go  's/!now\.Before\(e\.expires\)/now.After(e.expires)/' || bad=1
     mutate "inmemory: sweep deletes live entries"               inmemory/client.go  's/if e\.expired\(now\) \{/if e.expired(now) || !e.expires.IsZero() {/' || bad=1
     mutate "inmemory: negative ttl expires at once"             inmemory/client.go  's/if ttl > 0 \{/if ttl != 0 {/'               || bad=1
@@ -90,11 +83,6 @@ case "${1:-}" in
     mutate "limited: an overwrite forgets the old size, so the count drifts" inmemory/evict.go 's/l\.used \+= size - old/l.used += size/' || bad=1
     mutate "limited: a volatile policy may evict a key that has no ttl"      inmemory/evict.go 's/if !l\.spec\.Evictable\(false\) \{/if false {/' || bad=1
     exit $bad ;;
-  fuzz)
-    echo "fuzzing needs the check file inside the package, copying it for this run only"
-    cp "$SKILL/checks/memcached/expiration_test.go" memcached/zz_formal_test.go
-    trap 'rm -f "$REPO/memcached/zz_formal_test.go"; rm -rf "$WORK"' EXIT
-    go test -run '^$' -fuzz FuzzFormalExpiration -fuzztime "${2:-30s}" ./memcached ;;
   drift) drift ;;
   *) sed -n 2,7p "$0"; exit 2 ;;
 esac
