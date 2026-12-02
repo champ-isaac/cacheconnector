@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verification helper for cacheconnector.
+# Verification helper for layer1-cache-connector.
 #   verify.sh up       start redis, valkey, memcached from docker-compose.yaml (only those not already running)
 #   verify.sh doctor   open + Ping + one round trip per backend (read-mostly)
 #   verify.sh drive    run the consumer journeys, write the transcript to the evidence dir

@@ -1,6 +1,6 @@
-# cacheconnector verification map
+# layer1-cache-connector verification map
 
-The maintained source for verifying what a consumer of cacheconnector sees. Read this index, then the matching feature file.
+The maintained source for verifying what a consumer of layer1-cache-connector sees. Read this index, then the matching feature file.
 
 ## Baseline preconditions
 

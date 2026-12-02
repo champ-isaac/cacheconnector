@@ -1,10 +1,10 @@
 ---
 name: formal-verify-ttl
-description: Exhaustively checks the TTL promise of cacheconnector, that a value stored with a positive ttl lives exactly that long and a value stored with ttl 0 or less never expires. Also checks that the inmemory cleanup interval can never be zero or negative, and that the background janitor sweeps and stops. Also checks the inmemory write under a memory limit, setLimited with its eviction policies and its reclaim of expired keys. Covers memcached.expiration and the inmemory Client (Set, TrySet, Get, Delete, sweep, WithCleanupInterval, janitor, Close, setLimited). Use after any change to memcached/client.go, inmemory/client.go, inmemory/evict.go, or how a ttl is passed to a backend, and before trusting a green unit test on expiry.
+description: Exhaustively checks the TTL promise of layer1-cache-connector, that a value stored with a positive ttl lives exactly that long and a value stored with ttl 0 or less never expires. Also checks that the inmemory cleanup interval can never be zero or negative, and that the background janitor sweeps and stops. Also checks the inmemory write under a memory limit, setLimited with its eviction policies and its reclaim of expired keys. Covers memcached.expiration and the inmemory Client (Set, TrySet, Get, Delete, sweep, WithCleanupInterval, janitor, Close, setLimited). Use after any change to memcached/client.go, inmemory/client.go, inmemory/evict.go, or how a ttl is passed to a backend, and before trusting a green unit test on expiry.
 sync-commit: cd38cf82159caf72e49d8ebe00bf3018c6306058
 ---
 
-# Formal check of the cacheconnector TTL promise
+# Formal check of the layer1-cache-connector TTL promise
 
 ## The promise and the harm
 
