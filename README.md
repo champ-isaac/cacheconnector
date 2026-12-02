@@ -14,7 +14,7 @@ cacheconnector is a Go module that puts one small interface, `cache.Cache` (`Get
 
 Two things to know first. The in-memory backend is per process, so it is not for sharing between replicas. And switching drivers in a running system is a data migration, not a toggle (see [Before you switch drivers](#before-you-switch-drivers)).
 
-Module path `github.com/champ-isaac/cacheconnector`. Needs Go 1.26.
+Module path `github.com/champ-isaac/cacheconnector`. Requires Go 1.26.0 or newer.
 
 ## Quick start
 
