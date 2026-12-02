@@ -16,7 +16,7 @@ mkdir -p "$EV"
 echo "$RUN_ID" > "$EVROOT/.last-run"
 cd "$REPO"
 
-driver() { go run ./.claude/skills/verify-cacheconnector/driver -mode "$1" -out "$EV" -run "$RUN_ID"; }
+driver() { go run ./.claude/skills/verify-layer1-cache-connector/driver -mode "$1" -out "$EV" -run "$RUN_ID"; }
 
 up() {
   : > "$EV/started"
