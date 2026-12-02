@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Formal TTL check for cacheconnector.
+# Formal TTL check for layer1-cache-connector.
 #   verify.sh check     run the six checks against the real code (about 15 s)
 #   verify.sh mutants   break the code on purpose, once per mutant, and confirm each break is caught
 #   verify.sh fuzz [d]  extra random search on memcached expiration, default 30s

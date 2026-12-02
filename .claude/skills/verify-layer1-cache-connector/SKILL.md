@@ -1,9 +1,9 @@
 ---
 name: verify-layer1-cache-connector
-description: Prove the cacheconnector Go library works the way a consumer uses it. Opens inmemory, redis, valkey and memcached through the public API (cache.FromFile, Open, FromEnv, Get/Set/Delete/Ping) against the docker-compose servers and captures a transcript. Use after changing cache.go, registry.go or any backend package, or to check a change end to end beyond unit tests.
+description: Prove the layer1-cache-connector Go library works the way a consumer uses it. Opens inmemory, redis, valkey and memcached through the public API (cache.FromFile, Open, FromEnv, Get/Set/Delete/Ping) against the docker-compose servers and captures a transcript. Use after changing cache.go, registry.go or any backend package, or to check a change end to end beyond unit tests.
 ---
 
-# Verify cacheconnector
+# Verify layer1-cache-connector
 
 Surface: a Go library, no app. "Driving" it means a small consumer program (`driver/main.go`) that imports only the root package and `all`, builds each backend from a YAML config file, and prints what a caller sees. Primary target: `cache.go` (the `Cache` interface) and `registry.go` (Open, FromFile, FromConfig, FromEnv, Backends, Config.DriverName). Backends: `inmemory` (in process, no server), `redis`, `valkey`, `memcached` (containers from `docker-compose.yaml`).
 
