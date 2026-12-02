@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/champ-isaac/cacheconnector/redis"
+	"github.com/champ-isaac/layer1-cache-connector/redis"
 )
 
 const (

@@ -1,4 +1,4 @@
-module github.com/champ-isaac/cacheconnector
+module github.com/champ-isaac/layer1-cache-connector
 
 go 1.26.0
 

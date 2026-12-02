@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	cache "github.com/champ-isaac/cacheconnector"
-	_ "github.com/champ-isaac/cacheconnector/all"
+	cache "github.com/champ-isaac/layer1-cache-connector"
+	_ "github.com/champ-isaac/layer1-cache-connector/all"
 )
 
 type target struct {

@@ -5,8 +5,8 @@ package valkey
 import (
 	"testing"
 
-	cache "github.com/champ-isaac/cacheconnector"
-	"github.com/champ-isaac/cacheconnector/cachetest"
+	cache "github.com/champ-isaac/layer1-cache-connector"
+	"github.com/champ-isaac/layer1-cache-connector/cachetest"
 )
 
 func BenchmarkCache(b *testing.B) {

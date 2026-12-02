@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	cache "github.com/champ-isaac/cacheconnector"
+	cache "github.com/champ-isaac/layer1-cache-connector"
 )
 
 func Bench(b *testing.B, open func(b *testing.B) cache.Cache) {

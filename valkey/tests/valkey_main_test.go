@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	cache "github.com/champ-isaac/cacheconnector"
-	"github.com/champ-isaac/cacheconnector/redis"
-	_ "github.com/champ-isaac/cacheconnector/valkey"
+	cache "github.com/champ-isaac/layer1-cache-connector"
+	"github.com/champ-isaac/layer1-cache-connector/redis"
+	_ "github.com/champ-isaac/layer1-cache-connector/valkey"
 )
 
 const (

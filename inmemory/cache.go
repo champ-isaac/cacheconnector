@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"time"
 
-	cache "github.com/champ-isaac/cacheconnector"
+	cache "github.com/champ-isaac/layer1-cache-connector"
 )
 
 func init() { cache.Register("inmemory", factory) }
