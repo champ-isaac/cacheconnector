@@ -12,7 +12,7 @@ sync-commit: cd38cf82159caf72e49d8ebe00bf3018c6306058
 
 **Harm if broken.** A value that should expire lives forever, so users get stale sessions, tokens or prices. Or a value expires at once or early, so the cache never hits and the database takes the load. Neither shows up as an error.
 
-`/verify-cacheconnector` tests one 2 second ttl end to end. It never tries a ttl over 30 days, a sub-second ttl, a ttl past the year 2038, or a long run of Set, wait and sweep steps. This skill covers those.
+`/verify-layer1-cache-connector` tests one 2 second ttl end to end. It never tries a ttl over 30 days, a sub-second ttl, a ttl past the year 2038, or a long run of Set, wait and sweep steps. This skill covers those.
 
 ## Tool and why
 

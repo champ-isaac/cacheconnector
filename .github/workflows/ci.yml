@@ -150,7 +150,7 @@ jobs:
       - name: Start redis, valkey and memcached
         run: docker compose up -d redis valkey memcached
       - name: Verify all backends through the public API
-        run: .claude/skills/verify-cacheconnector/scripts/verify.sh all
+        run: .claude/skills/verify-layer1-cache-connector/scripts/verify.sh all
       - uses: actions/upload-artifact@v7
         if: always()
         with:

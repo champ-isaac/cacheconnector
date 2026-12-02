@@ -1,5 +1,5 @@
 ---
-name: verify-cacheconnector
+name: verify-layer1-cache-connector
 description: Prove the cacheconnector Go library works the way a consumer uses it. Opens inmemory, redis, valkey and memcached through the public API (cache.FromFile, Open, FromEnv, Get/Set/Delete/Ping) against the docker-compose servers and captures a transcript. Use after changing cache.go, registry.go or any backend package, or to check a change end to end beyond unit tests.
 ---
 
@@ -10,7 +10,7 @@ Surface: a Go library, no app. "Driving" it means a small consumer program (`dri
 Fast path, from the repo root:
 
 ```
-.claude/skills/verify-cacheconnector/scripts/verify.sh all
+.claude/skills/verify-layer1-cache-connector/scripts/verify.sh all
 ```
 
 That runs up, doctor, drive, down, and exits non-zero if any check fails. Or step by step with `up`, `doctor`, `drive`, `down`. Set `RUN_ID=<name>` to name the run; the default is a timestamp, and later steps reuse the last run id.
@@ -28,7 +28,7 @@ That runs up, doctor, drive, down, and exits non-zero if any check fails. Or ste
 
 ## Drive
 
-`verify.sh drive` runs `go run ./.claude/skills/verify-cacheconnector/driver -mode drive`. Go runs a directory under `.claude/` only when it is named explicitly, so `go test ./...` and `go vet ./...` never see the driver.
+`verify.sh drive` runs `go run ./.claude/skills/verify-layer1-cache-connector/driver -mode drive`. Go runs a directory under `.claude/` only when it is named explicitly, so `go test ./...` and `go vet ./...` never see the driver.
 
 It checks the `registry` section once, then each backend with the same journeys: `Ping`, Get on a missing key (`cache.ErrNotFound`), Set then Get, overwrite, a binary value, a changed returned slice not changing the cache, Delete then Get, Delete of a missing key, an unusual-but-legal key, the empty key, a cancelled context, and a 2 second TTL expiring. Each line is `[PASS|FAIL] what -> what the caller saw`. Per-feature recipes and expected outcomes are in [features/](features/README.md). Read the matching file before changing the driver.
 
