@@ -21,6 +21,7 @@ type entry struct {
 	// the clock hand or the sieve hand.
 	prev, next *entry
 	visited    atomic.Bool
+	seg        uint8 // which of its policy's lists the entry is on
 }
 
 type Client struct {

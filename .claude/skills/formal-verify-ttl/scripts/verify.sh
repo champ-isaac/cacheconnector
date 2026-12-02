@@ -9,7 +9,7 @@ set -u
 SKILL="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$SKILL/../../.." && pwd)"
 SYNC="$(sed -n 's/^sync-commit: //p' "$SKILL/SKILL.md" | head -1)"
-COVERED="inmemory/client.go inmemory/cache.go inmemory/evict.go inmemory/evict_list.go inmemory/evict_fifo.go inmemory/evict_lru.go inmemory/evict_clock.go inmemory/evict_sieve.go"
+COVERED="inmemory/client.go inmemory/cache.go inmemory/evict.go inmemory/evict_list.go inmemory/evict_fifo.go inmemory/evict_lru.go inmemory/evict_clock.go inmemory/evict_sieve.go inmemory/evict_lfu.go inmemory/evict_slru.go inmemory/evict_2q.go inmemory/evict_s3fifo.go inmemory/evict_arc.go inmemory/evict_ghost.go"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$REPO"
@@ -86,6 +86,9 @@ case "${1:-}" in
     mutate "local: a key that leaves the cache is not removed from the policy" inmemory/evict.go 's/\tif l\.ev != nil \{\n\t\tl\.ev\.remove\(e\)\n\t\}\n//' || bad=1
     mutate "local: a write may evict the key it is replacing"                inmemory/evict_fifo.go 's/return f\.q\.oldestExcept\(keep\)/return f.q.back/' || bad=1
     mutate "local: the sieve hand evicts a key it was told to keep"          inmemory/evict_sieve.go 's/if e != keep \{/if true {/' || bad=1
+    mutate "local: lfu evicts the key it is replacing"                       inmemory/evict_lfu.go   's/if v := b\.q\.oldestExcept\(keep\); v != nil \{/if v := b.q.back; v != nil {/' || bad=1
+    mutate "local: arc may evict the key it is replacing"                    inmemory/evict_arc.go 's/\} else \{\n\t\tif v = a\.t2\.oldestExcept\(keep\); v == nil \{/} else {\n\t\tif v = a.t2.back; v == nil {/' || bad=1
+    mutate "local: s3-fifo may evict the key it is replacing"                inmemory/evict_s3fifo.go 's/t := s\.small\.oldestExcept\(keep\)/t := s.small.back/' || bad=1
     exit $bad ;;
   drift) drift ;;
   *) sed -n 2,7p "$0"; exit 2 ;;

@@ -1,6 +1,7 @@
 package inmemory
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -15,7 +16,10 @@ import (
 	cache "github.com/champ-isaac/layer1-cache-connector"
 )
 
-var localPolicies = []cache.EvictionPolicy{cache.FIFO, cache.LRU, cache.Clock, cache.Sieve}
+var localPolicies = []cache.EvictionPolicy{
+	cache.FIFO, cache.LRU, cache.Clock, cache.Sieve,
+	cache.LFU, cache.SLRU, cache.TwoQ, cache.S3FIFO, cache.ARC,
+}
 
 // resident lists the keys in the cache, sorted. It does not call Get, because a
 // Get is a hit and would change what the policy does next.
@@ -107,6 +111,56 @@ func evictorBooks(c *Client) error {
 		if err == nil && ev.hand != nil && !slices.Contains(got, ev.hand) {
 			err = fmt.Errorf("the sieve hand points at a key that is not in the queue")
 		}
+	case *lfuEv:
+		got, err = walkLFU(ev)
+	case *slruEv:
+		var prob, prot []*entry
+		if prob, err = walkList(&ev.prob); err == nil {
+			prot, err = walkList(&ev.prot)
+		}
+		err = errors.Join(err, segIs(prob, segProbation, "probation"), segIs(prot, segProtected, "protected"),
+			sizeIs("protSize", ev.protSize, prot))
+		if ev.protSize > ev.protCap() {
+			err = errors.Join(err, fmt.Errorf("protected holds %d bytes, over its cap of %d", ev.protSize, ev.protCap()))
+		}
+		got = append(prob, prot...)
+	case *twoQEv:
+		var in, am []*entry
+		if in, err = walkList(&ev.in); err == nil {
+			am, err = walkList(&ev.am)
+		}
+		err = errors.Join(err, segIs(in, segIn, "A1in"), segIs(am, segAm, "Am"), sizeIs("inSize", ev.inSize, in),
+			ghostOK(c, "A1out", &ev.out))
+		got = append(in, am...)
+	case *s3Ev:
+		var small, main []*entry
+		if small, err = walkList(&ev.small); err == nil {
+			main, err = walkList(&ev.main)
+		}
+		err = errors.Join(err, segIs(small, segSmall, "small"), segIs(main, segMain, "main"),
+			sizeIs("smallSize", ev.smallSize, small), ghostOK(c, "ghost", &ev.ghost))
+		for _, e := range append(small, main...) {
+			if f := e.freq.Load(); f > s3MaxFreq {
+				err = errors.Join(err, fmt.Errorf("%q has count %d, over %d", e.key, f, s3MaxFreq))
+			}
+		}
+		got = append(small, main...)
+	case *arcEv:
+		var t1, t2 []*entry
+		if t1, err = walkList(&ev.t1); err == nil {
+			t2, err = walkList(&ev.t2)
+		}
+		err = errors.Join(err, segIs(t1, segT1, "T1"), segIs(t2, segT2, "T2"), sizeIs("t1Size", ev.t1Size, t1),
+			ghostOK(c, "B1", &ev.b1), ghostOK(c, "B2", &ev.b2))
+		for k := range ev.b1.m {
+			if _, both := ev.b2.m[k]; both {
+				err = errors.Join(err, fmt.Errorf("%q is a ghost in B1 and in B2", k))
+			}
+		}
+		if ev.p < 0 || ev.p > ev.lim.max {
+			err = errors.Join(err, fmt.Errorf("p is %d, outside 0 to %d", ev.p, ev.lim.max))
+		}
+		got = append(t1, t2...)
 	default:
 		return fmt.Errorf("the limiter has no local evictor: %T", ev)
 	}
@@ -127,6 +181,112 @@ func evictorBooks(c *Client) error {
 		return fmt.Errorf("the policy lists %d keys, the map holds %d", len(got), len(c.data))
 	}
 	return nil
+}
+
+func (g *ghostQ) has(key string) bool {
+	_, ok := g.size(key)
+	return ok
+}
+
+func segIs(es []*entry, seg uint8, name string) error {
+	for _, e := range es {
+		if e.seg != seg {
+			return fmt.Errorf("%q is on the %s list but is marked seg %d", e.key, name, e.seg)
+		}
+	}
+	return nil
+}
+
+func sizeIs(name string, got int64, es []*entry) error {
+	var sum int64
+	for _, e := range es {
+		sum += e.size
+	}
+	if got != sum {
+		return fmt.Errorf("%s is %d, the keys on the list add up to %d", name, got, sum)
+	}
+	return nil
+}
+
+// ghostOK checks a ghost list against itself and against the cache. A ghost is
+// a key that left the cache, so it must not also be in the map.
+func ghostOK(c *Client, name string, g *ghostQ) error {
+	if g.len() != len(g.m) {
+		return fmt.Errorf("%s has %d in its list and %d in its index", name, g.len(), len(g.m))
+	}
+	for k, el := range g.m {
+		if el.Value.(ghostEnt).key != k {
+			return fmt.Errorf("%s indexes %q at another key", name, k)
+		}
+		if _, live := c.data[k]; live {
+			return fmt.Errorf("%q is a ghost in %s and is also in the cache", k, name)
+		}
+	}
+	return nil
+}
+
+func walkLFU(l *lfuEv) ([]*entry, error) {
+	var out []*entry
+	var prev *lfuBucket
+	buckets := 0
+	for b := l.low; b != nil; b = b.higher {
+		switch {
+		case b.lower != prev:
+			return nil, fmt.Errorf("bucket %d has the wrong lower link", b.freq)
+		case prev != nil && b.freq <= prev.freq:
+			return nil, fmt.Errorf("bucket %d follows bucket %d", b.freq, prev.freq)
+		case l.buckets[b.freq] != b:
+			return nil, fmt.Errorf("bucket %d is not in the index", b.freq)
+		case b.q.n == 0:
+			return nil, fmt.Errorf("bucket %d is empty but still linked", b.freq)
+		}
+		es, err := walkList(&b.q)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range es {
+			if e.freq.Load() != b.freq {
+				return nil, fmt.Errorf("%q has count %d but sits in bucket %d", e.key, e.freq.Load(), b.freq)
+			}
+		}
+		out = append(out, es...)
+		prev = b
+		buckets++
+	}
+	if buckets != len(l.buckets) {
+		return nil, fmt.Errorf("the chain has %d buckets, the index %d", buckets, len(l.buckets))
+	}
+	return out, nil
+}
+
+func ghostLen(ev evictor) int {
+	switch ev := ev.(type) {
+	case *twoQEv:
+		return ev.out.len()
+	case *s3Ev:
+		return ev.ghost.len()
+	case *arcEv:
+		return ev.b1.len() + ev.b2.len()
+	}
+	return 0
+}
+
+// A scan of keys that are never seen again must not make the ghost lists grow
+// without a bound. A ghost holds no value, but it holds a key.
+func TestGhostListsStayBounded(t *testing.T) {
+	for _, p := range []cache.EvictionPolicy{cache.TwoQ, cache.S3FIFO, cache.ARC} {
+		t.Run(string(p), func(t *testing.T) {
+			c, _ := newLimited(t, 3*unit, p)
+			for i := range 500 {
+				set(t, c, fmt.Sprintf("s%d", i), "v", 0)
+				if i%7 == 0 {
+					hits(c, fmt.Sprintf("s%d", i-1))
+				}
+				require.LessOrEqual(t, ghostLen(c.lim.ev), 2*3, "after %d writes", i+1)
+			}
+			require.NoError(t, evictorBooks(c))
+		})
+	}
 }
 
 func TestLocalPoliciesAreLocalAndExact(t *testing.T) {
