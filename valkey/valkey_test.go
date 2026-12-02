@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cache "github.com/champ-isaac/cacheconnector"
-	"github.com/champ-isaac/cacheconnector/cachetest"
+	cache "github.com/champ-isaac/layer1-cache-connector"
+	"github.com/champ-isaac/layer1-cache-connector/cachetest"
 )
 
 func TestCacheContract(t *testing.T) {

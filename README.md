@@ -1,6 +1,6 @@
-# cacheconnector
+# layer1-cache-connector
 
-cacheconnector is a Go module that puts one small interface, `cache.Cache` (`Get`, `Set`, `Delete`, `Ping`, `Close`), in front of **Redis**, **Valkey**, **Memcached** and an **in-memory** store. You write your code once against the interface. A YAML file, a DSN or an environment variable picks the backend when the program starts.
+layer1-cache-connector is a Go module that puts one small interface, `cache.Cache` (`Get`, `Set`, `Delete`, `Ping`, `Close`), in front of **Redis**, **Valkey**, **Memcached** and an **in-memory** store. You write your code once against the interface. A YAML file, a DSN or an environment variable picks the backend when the program starts.
 
 ## What it does for your project
 
@@ -14,14 +14,14 @@ cacheconnector is a Go module that puts one small interface, `cache.Cache` (`Get
 
 Two things to know first. The in-memory backend is per process, so it is not for sharing between replicas. And switching drivers in a running system is a data migration, not a toggle (see [Before you switch drivers](#before-you-switch-drivers)).
 
-Module path `github.com/champ-isaac/cacheconnector`. Requires Go 1.26.0 or newer.
+Module path `github.com/champ-isaac/layer1-cache-connector`. Requires Go 1.26.0 or newer.
 
 ## Quick start
 
 ```go
 import (
-    "github.com/champ-isaac/cacheconnector"
-    _ "github.com/champ-isaac/cacheconnector/all" // every backend, or import just one
+    "github.com/champ-isaac/layer1-cache-connector"
+    _ "github.com/champ-isaac/layer1-cache-connector/all" // every backend, or import just one
 )
 ```
 
@@ -65,8 +65,8 @@ The root package has no backend dependency. Each backend registers itself in `in
 
 ```go
 import (
-    "github.com/champ-isaac/cacheconnector"
-    _ "github.com/champ-isaac/cacheconnector/all"   // or just one: .../redis, .../valkey, ...
+    "github.com/champ-isaac/layer1-cache-connector"
+    _ "github.com/champ-isaac/layer1-cache-connector/all"   // or just one: .../redis, .../valkey, ...
 )
 ```
 

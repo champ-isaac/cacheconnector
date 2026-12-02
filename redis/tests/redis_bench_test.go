@@ -5,9 +5,9 @@ package redis
 import (
 	"testing"
 
-	cache "github.com/champ-isaac/cacheconnector"
-	"github.com/champ-isaac/cacheconnector/cachetest"
-	"github.com/champ-isaac/cacheconnector/redis"
+	cache "github.com/champ-isaac/layer1-cache-connector"
+	"github.com/champ-isaac/layer1-cache-connector/cachetest"
+	"github.com/champ-isaac/layer1-cache-connector/redis"
 )
 
 func BenchmarkCache(b *testing.B) {

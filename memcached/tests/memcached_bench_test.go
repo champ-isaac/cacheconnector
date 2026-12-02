@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	cache "github.com/champ-isaac/cacheconnector"
-	"github.com/champ-isaac/cacheconnector/cachetest"
-	"github.com/champ-isaac/cacheconnector/memcached"
+	cache "github.com/champ-isaac/layer1-cache-connector"
+	"github.com/champ-isaac/layer1-cache-connector/cachetest"
+	"github.com/champ-isaac/layer1-cache-connector/memcached"
 )
 
 func benchCache(b *testing.B, opts ...memcached.Option) cache.Cache {

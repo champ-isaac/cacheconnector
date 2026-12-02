@@ -6,7 +6,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	cache "github.com/champ-isaac/cacheconnector"
+	cache "github.com/champ-isaac/layer1-cache-connector"
 )
 
 const (

@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	cache "github.com/champ-isaac/cacheconnector"
-	"github.com/champ-isaac/cacheconnector/cachetest"
+	cache "github.com/champ-isaac/layer1-cache-connector"
+	"github.com/champ-isaac/layer1-cache-connector/cachetest"
 )
 
 func TestJSONHelpers(t *testing.T) {

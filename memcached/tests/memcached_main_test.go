@@ -16,7 +16,7 @@ import (
 
 	"github.com/bradfitz/gomemcache/memcache"
 
-	"github.com/champ-isaac/cacheconnector/memcached"
+	"github.com/champ-isaac/layer1-cache-connector/memcached"
 )
 
 const (

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	cache "github.com/champ-isaac/cacheconnector"
+	cache "github.com/champ-isaac/layer1-cache-connector"
 )
 
 // Two keys of two bytes each, a limit of 134 bytes, and two value sizes. An

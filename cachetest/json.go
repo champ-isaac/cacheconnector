@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	cache "github.com/champ-isaac/cacheconnector"
+	cache "github.com/champ-isaac/layer1-cache-connector"
 )
 
 type jsonUser struct {
